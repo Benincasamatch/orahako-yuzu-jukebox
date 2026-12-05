@@ -1,0 +1,310 @@
+import { resolveHttpUrl } from '../config';
+import type { ClockSync } from '../protocol/clock';
+import type { Playback } from '../protocol/types';
+import {
+  DriftCorrector,
+  shouldBePositionMs,
+  type PlayerIntent,
+} from './drift';
+
+const LEAD_START_TOLERANCE_MS = 150;
+
+export class AudioRenderer {
+  private httpBase: string;
+  private playback: Playback | null = null;
+  private loadedTrackRef: string | null = null;
+  private loadedStreamUrl: string | null = null;
+  private pendingReadyHandler: EventListener | null = null;
+  private startTimer: ReturnType<typeof setTimeout> | null = null;
+  private mediaFailed = false;
+  private personalPaused = false;
+  private readonly onError: () => void;
+
+  constructor(
+    private readonly audio: HTMLAudioElement,
+    private readonly clock: ClockSync,
+    httpBase: string,
+    private readonly corrector = new DriftCorrector(),
+    private readonly onAutoplayBlocked?: () => void,
+    private readonly onPlaybackError?: (message: string) => void,
+  ) {
+    this.httpBase = httpBase;
+    this.onError = () => {
+      this.mediaFailed = true;
+      this.onPlaybackError?.('音频加载或解码失败');
+    };
+    this.audio.addEventListener('error', this.onError);
+    this.audio.preload = 'auto';
+  }
+
+  setHttpBase(httpBase: string): void {
+    this.httpBase = httpBase;
+  }
+
+  setVolume(volume: number): void {
+    this.audio.volume = Math.max(0, Math.min(1, volume));
+  }
+
+  setMuted(muted: boolean): void {
+    this.audio.muted = muted;
+  }
+
+  render(playback: Playback): void {
+    this.cancelStartTimer();
+
+    const current = playback.current;
+    const streamUrl = current?.stream_url
+      ? resolveHttpUrl(this.httpBase, current.stream_url)
+      : null;
+    const mediaChanged = current !== null
+      && (current.track_ref !== this.loadedTrackRef || this.mediaFailed);
+
+    if (
+      current !== null
+      && streamUrl !== null
+      && current.track_ref === this.loadedTrackRef
+      && streamUrl !== this.loadedStreamUrl
+      && !this.mediaFailed
+    ) {
+      this.loadedStreamUrl = streamUrl;
+    }
+
+    const initialIntents = this.corrector.onPlayback(
+      playback,
+      this.clock.serverNow(),
+    );
+    this.playback = playback;
+
+    if (current === null) {
+      this.personalPaused = false;
+      this.cancelPendingReadyHandler();
+      this.loadedTrackRef = null;
+      this.loadedStreamUrl = null;
+      this.mediaFailed = false;
+      this.audio.pause();
+      const hadSource = this.audio.src.length > 0;
+      this.audio.src = '';
+      if (hadSource) {
+        this.audio.load();
+      }
+      return;
+    }
+
+    let needsInitialSeek = false;
+    for (const intent of initialIntents) {
+      if (intent.type === 'seek') {
+        needsInitialSeek = true;
+      }
+    }
+
+    if (mediaChanged) {
+      this.cancelPendingReadyHandler();
+      this.loadedTrackRef = current.track_ref;
+      this.loadedStreamUrl = streamUrl;
+      this.mediaFailed = false;
+
+      if (streamUrl === null) {
+        this.audio.pause();
+        const hadSource = this.audio.src.length > 0;
+        this.audio.src = '';
+        if (hadSource) {
+          this.audio.load();
+        }
+      } else {
+        this.audio.src = streamUrl;
+
+        if (needsInitialSeek && playback.playing) {
+          const expectedTrackRef = current.track_ref;
+          const readyHandler: EventListener = () => {
+            this.cancelPendingReadyHandler();
+            const latest = this.playback;
+            if (
+              latest?.current?.track_ref !== expectedTrackRef
+              || !latest.playing
+            ) {
+              return;
+            }
+
+            this.audio.currentTime = Math.max(
+              0,
+              shouldBePositionMs(latest, this.clock.serverNow()) / 1_000,
+            );
+          };
+          this.pendingReadyHandler = readyHandler;
+          this.audio.addEventListener('loadedmetadata', readyHandler);
+          this.audio.addEventListener('canplay', readyHandler);
+        }
+
+        this.audio.load();
+      }
+    }
+
+    const shouldBeMs = shouldBePositionMs(playback, this.clock.serverNow());
+    if (shouldBeMs < 0) {
+      if (!this.audio.paused) {
+        this.audio.pause();
+      }
+      if (this.audio.currentTime !== 0) {
+        this.audio.currentTime = 0;
+      }
+      if (streamUrl !== null && playback.playing && !this.personalPaused) {
+        const expectedTrackRef = current.track_ref;
+        this.startTimer = setTimeout(
+          () => this.startLeadPlayback(expectedTrackRef),
+          -shouldBeMs,
+        );
+      }
+      return;
+    }
+
+    if (streamUrl !== null && playback.playing && !this.personalPaused) {
+      if (mediaChanged || this.audio.paused) {
+        void this.audio.play().catch(() => {
+          this.onAutoplayBlocked?.();
+        });
+      }
+    } else if (mediaChanged || !this.audio.paused) {
+      this.audio.pause();
+    }
+
+    this.tick();
+  }
+
+  tick(): void {
+    if (this.personalPaused) {
+      return;
+    }
+
+    const playback = this.playback;
+    if (playback === null) {
+      return;
+    }
+
+    const settled = this.pendingReadyHandler === null
+      && this.loadedStreamUrl !== null
+      && !this.audio.seeking
+      && this.audio.readyState >= 3;
+    const intents = this.corrector.sample(
+      this.audio.currentTime * 1_000,
+      settled,
+      this.clock.serverNow(),
+    );
+    this.applyIntents(intents);
+  }
+
+  get isPersonalPaused(): boolean {
+    return this.personalPaused;
+  }
+
+  pausePersonal(): void {
+    if (this.personalPaused) {
+      return;
+    }
+    this.personalPaused = true;
+    this.cancelStartTimer();
+    this.audio.pause();
+  }
+
+  resumePersonal(): void {
+    if (!this.personalPaused) {
+      return;
+    }
+    this.personalPaused = false;
+    const playback = this.playback;
+    const current = playback?.current;
+    if (!playback || !current || playback.playing === false) {
+      return;
+    }
+    const shouldBeMs = shouldBePositionMs(playback, this.clock.serverNow());
+    if (this.loadedTrackRef === current.track_ref && shouldBeMs >= 0) {
+      this.audio.currentTime = Math.max(0, shouldBeMs / 1_000);
+    }
+    this.render(playback);
+  }
+
+  resumeAfterGesture(): void {
+    if (this.personalPaused) {
+      return;
+    }
+    const playback = this.playback;
+    const current = playback?.current;
+    if (!playback || !current || !playback.playing) {
+      return;
+    }
+    if (this.audio.src.length === 0 || !this.audio.paused) {
+      return;
+    }
+
+    const shouldBeMs = shouldBePositionMs(playback, this.clock.serverNow());
+    if (shouldBeMs < 0) {
+      if (this.startTimer === null) {
+        const expectedTrackRef = current.track_ref;
+        this.startTimer = setTimeout(
+          () => this.startLeadPlayback(expectedTrackRef),
+          -shouldBeMs,
+        );
+      }
+      return;
+    }
+
+    void this.audio.play().catch(() => {
+      this.onAutoplayBlocked?.();
+    });
+  }
+
+  dispose(): void {
+    this.cancelStartTimer();
+    this.cancelPendingReadyHandler();
+    this.audio.removeEventListener('error', this.onError);
+    this.audio.pause();
+    this.audio.src = '';
+    this.corrector.reset();
+    this.playback = null;
+    this.loadedTrackRef = null;
+    this.loadedStreamUrl = null;
+  }
+
+  private startLeadPlayback(expectedTrackRef: string): void {
+    this.startTimer = null;
+    const playback = this.playback;
+    const current = playback?.current;
+    if (!playback || !current || current.track_ref !== expectedTrackRef || !playback.playing) {
+      return;
+    }
+
+    const shouldBeMs = shouldBePositionMs(playback, this.clock.serverNow());
+    if (shouldBeMs > LEAD_START_TOLERANCE_MS) {
+      this.audio.currentTime = shouldBeMs / 1_000;
+    }
+
+    void this.audio.play().catch(() => {
+      this.onAutoplayBlocked?.();
+    });
+  }
+
+  private applyIntents(intents: PlayerIntent[]): void {
+    for (const intent of intents) {
+      this.audio.currentTime = Math.max(0, intent.ms / 1_000);
+    }
+  }
+
+  private cancelPendingReadyHandler(): void {
+    const handler = this.pendingReadyHandler;
+    if (handler === null) {
+      return;
+    }
+
+    this.audio.removeEventListener('loadedmetadata', handler);
+    this.audio.removeEventListener('canplay', handler);
+    this.pendingReadyHandler = null;
+  }
+
+  private cancelStartTimer(): void {
+    if (this.startTimer === null) {
+      return;
+    }
+
+    clearTimeout(this.startTimer);
+    this.startTimer = null;
+  }
+}

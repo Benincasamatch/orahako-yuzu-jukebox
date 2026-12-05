@@ -1,0 +1,20 @@
+{
+  "id": "community.yuzu-jukebox",
+  "name": "Yuzu Jukebox",
+  "version": "0.1.0",
+  "apiVersion": 1,
+  "minAppVersion": "0.15.0",
+  "kind": "feature",
+  "entry": "dist/index.js",
+  "styles": ["dist/index.css"],
+  "categories": ["entertainment"],
+  "hosts": ["jukebox.yuna.welain.com"],
+  "inject": ["ui", "slots", "settings", "router", "i18n", "storage", "http"],
+  "optionalInject": ["overview"],
+  "requires": {
+    "orahako.shell": "^1.0.0"
+  },
+  "providerIndependent": true,
+  "description": "连接 Yuzu Jukebox 多人协同点歌房：在 Orahako 中实时展示播放进度与歌词、点歌切歌控制、总览状态卡片，以及支持时钟对齐与全局浮条的同步听歌。",
+  "author": "Benincasamatch"
+}
