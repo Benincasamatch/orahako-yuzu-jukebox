@@ -1,11 +1,14 @@
 import { defineStore } from '@orahako/sdk';
-import { DEFAULT_SERVER_URL, normalizeHttpBase } from './config';
+import { DEFAULT_SERVER_URL, normalizeHttpBase, roomCredentialKey } from './config.ts';
 
 export interface YuzuPluginSettingsState {
   serverUrl: string;
   nickname: string;
   sessionToken: string;
+  adminPassword: string;
   lastRoomId: string;
+  formDrafts: Record<string, string>;
+  roomPasswords: Record<string, string>;
   autoListen: boolean;
   showMiniPlayer: boolean;
   volume: number;
@@ -17,7 +20,10 @@ export const yuzuStore = defineStore({
     serverUrl: DEFAULT_SERVER_URL,
     nickname: 'Orahako',
     sessionToken: '',
+    adminPassword: '',
     lastRoomId: '',
+    formDrafts: {},
+    roomPasswords: {},
     autoListen: true,
     showMiniPlayer: true,
     volume: 0.85,
@@ -29,58 +35,56 @@ export const yuzuStore = defineStore({
   },
   actions: {
     setServerUrl(state, serverUrl: string) {
-      return {
-        ...state,
-        serverUrl: normalizeHttpBase(serverUrl),
-      };
+      const normalized = normalizeHttpBase(serverUrl);
+      state.set((prev) => prev.serverUrl === normalized ? prev : {
+        ...prev,
+        serverUrl: normalized,
+        sessionToken: '',
+        adminPassword: '',
+        lastRoomId: '',
+      });
     },
     setNickname(state, nickname: string) {
-      return {
-        ...state,
-        nickname: nickname.trim() || 'Orahako',
-      };
+      state.set((prev) => ({ ...prev, nickname: nickname.trim() || 'Orahako' }));
     },
     setSessionToken(state, sessionToken: string) {
-      return {
-        ...state,
-        sessionToken,
-      };
+      state.set((prev) => ({ ...prev, sessionToken }));
+    },
+    setAdminPassword(state, adminPassword: string) {
+      state.set((prev) => ({ ...prev, adminPassword }));
     },
     setLastRoomId(state, lastRoomId: string) {
-      return {
-        ...state,
-        lastRoomId,
-      };
+      state.set((prev) => ({ ...prev, lastRoomId }));
+    },
+    setFormDraft(state, key: string, value: string) {
+      state.set((prev) => {
+        const formDrafts = prev.formDrafts ?? {};
+        if (Object.hasOwn(formDrafts, key) && formDrafts[key] === value) return prev;
+        return { ...prev, formDrafts: { ...formDrafts, [key]: value } };
+      });
+    },
+    setRoomPassword(state, serverUrl: string, roomId: string, password: string) {
+      const key = roomCredentialKey(serverUrl, roomId);
+      state.set((prev) => {
+        const roomPasswords = prev.roomPasswords ?? {};
+        if (Object.hasOwn(roomPasswords, key) && roomPasswords[key] === password) return prev;
+        return { ...prev, roomPasswords: { ...roomPasswords, [key]: password } };
+      });
     },
     setAutoListen(state, autoListen: boolean) {
-      return {
-        ...state,
-        autoListen,
-      };
+      state.set((prev) => ({ ...prev, autoListen }));
     },
     setShowMiniPlayer(state, showMiniPlayer: boolean) {
-      return {
-        ...state,
-        showMiniPlayer,
-      };
+      state.set((prev) => ({ ...prev, showMiniPlayer }));
     },
     setVolume(state, volume: number) {
-      return {
-        ...state,
-        volume: Math.max(0, Math.min(1, volume)),
-      };
+      state.set((prev) => ({ ...prev, volume: Math.max(0, Math.min(1, volume)) }));
     },
     setMuted(state, muted: boolean) {
-      return {
-        ...state,
-        muted,
-      };
+      state.set((prev) => ({ ...prev, muted }));
     },
     resetSession(state) {
-      return {
-        ...state,
-        sessionToken: '',
-      };
+      state.set((prev) => ({ ...prev, sessionToken: '' }));
     },
   },
 });

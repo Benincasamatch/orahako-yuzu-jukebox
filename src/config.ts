@@ -1,4 +1,5 @@
 export const DEFAULT_SERVER_URL = 'https://jukebox.yuna.welain.com';
+export const DEFAULT_SERVER_URLS: readonly string[] = [DEFAULT_SERVER_URL];
 
 export function normalizeHttpBase(rawUrl: string): string {
   const trimmed = rawUrl.trim().replace(/\/+$/, '');
@@ -9,6 +10,10 @@ export function normalizeHttpBase(rawUrl: string): string {
     return trimmed;
   }
   return `https://${trimmed}`;
+}
+
+export function roomCredentialKey(serverUrl: string, roomId: string): string {
+  return JSON.stringify([normalizeHttpBase(serverUrl), roomId]);
 }
 
 export function deriveWsBase(httpBase: string): string {

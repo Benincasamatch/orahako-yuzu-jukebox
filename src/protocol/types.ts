@@ -67,16 +67,112 @@ export interface RadioState {
   once: boolean;
 }
 
+export type RoomAccessMode = 'open' | 'static_password' | 'rotating_code';
+
+export interface RoomGuestAccess {
+  mode?: RoomAccessMode | string;
+  code_period_seconds?: number;
+  trusted_roles?: string[];
+}
+
+export interface RoomPolicy {
+  max_queue?: number;
+  queue_limits?: Record<string, number>;
+  member_player_volume?: boolean;
+  radio_control?: 'controller' | 'requester';
+  [key: string]: unknown;
+}
+
+export interface RoomNowPlaying {
+  title: string;
+  artist: string;
+  duration_ms: number;
+  cover_url?: string;
+  position_ms: number;
+  updated_at: number;
+  playing: boolean;
+  rate: number;
+}
+
 export interface RoomSummary {
   id: string;
   name: string;
   description?: string;
   has_password?: boolean;
+  guest_access?: RoomGuestAccess;
+  policy?: RoomPolicy;
   listener_count?: number;
   playing?: boolean;
+  now_playing?: RoomNowPlaying | null;
   current_title?: string;
   current_artist?: string;
   current_cover_url?: string;
+}
+
+export interface CreateRoomInput {
+  id?: string;
+  name: string;
+  guest_password?: string;
+  guest_access_mode?: RoomAccessMode;
+  guest_code_period_seconds?: number;
+  trusted_roles?: string[];
+  policy?: RoomPolicy;
+}
+
+export interface UpdateRoomInput {
+  name?: string;
+  guest_password?: string;
+  guest_access_mode?: RoomAccessMode;
+  guest_code_period_seconds?: number;
+  trusted_roles?: string[];
+  policy?: RoomPolicy;
+}
+
+export interface RoomMutationResult {
+  id: string;
+  name: string;
+  guest_access?: RoomGuestAccess;
+}
+
+export interface RoomAccessCode {
+  code: string;
+  period_seconds: number;
+  valid_from: number;
+  expires_at: number;
+}
+
+export interface PrincipalInfo {
+  id: string;
+  name: string;
+  kind: string;
+  roles: string[];
+  active: boolean;
+}
+
+export interface RoomControllerGrant {
+  room_id: string;
+  principal_id: string;
+  capability: 'controller';
+}
+
+export interface HistoryEntry {
+  room_id?: string;
+  track_ref: string;
+  title: string;
+  artist?: string;
+  requested_by: string;
+  started_at: number;
+  ended_at: number;
+  end_reason: string;
+}
+
+export interface StatsEntry {
+  track_ref: string;
+  title: string;
+  artist?: string;
+  play_count: number;
+  first_played_at: number;
+  last_played_at: number;
 }
 
 export interface RoomCapabilities {
@@ -89,6 +185,9 @@ export interface SearchProvider {
   id: string;
   name: string;
   categories?: string[];
+  owned?: boolean;
+  account?: { name?: string; avatar?: string };
+  capabilities?: ProviderCapabilities;
 }
 
 export interface SearchTrackItem {
@@ -174,6 +273,215 @@ export interface AuthOk {
   session_token: string;
 }
 
+export interface OidcConfig {
+  issuer: string;
+  client_id: string;
+  client_ids?: string[];
+}
+
+export interface OidcDeviceAuthorization {
+  device_code: string;
+  user_code: string;
+  verification_uri: string;
+  verification_uri_complete?: string;
+  expires_in: number;
+  interval: number;
+  token_endpoint: string;
+  client_id: string;
+}
+
 export interface QueueAddAck {
   entry_ids: string[];
+}
+
+export type SearchCategory = 'song' | 'artist' | 'album' | 'playlist';
+
+export interface ProviderCapabilities {
+  account_write?: string[];
+  radio_sources?: Array<{ spec: string; arg?: string; name?: string; finite: boolean; requires_credential?: boolean }>;
+  search_categories?: SearchCategory[];
+  entity_albums?: boolean;
+  similar?: boolean;
+}
+
+export interface ProviderInfo {
+  id: string;
+  name?: string;
+  credential_status?: string;
+  owned?: boolean;
+  account?: { name?: string; avatar?: string };
+  capabilities?: ProviderCapabilities;
+}
+
+export interface SearchEntity {
+  type: SearchCategory;
+  track?: SearchTrackItem;
+  entity_id?: string;
+  name?: string;
+  detail?: string;
+  cover_url?: string;
+}
+
+export interface HotTrack {
+  track_ref: string;
+  title: string;
+  artist?: string;
+  play_count: number;
+  last_played_at: number;
+}
+
+export interface ArtistProfile {
+  name: string;
+  provider?: string;
+  entity_id?: string;
+  avatar_url?: string;
+  bio?: string;
+}
+
+export interface PlaylistInfo {
+  id: string;
+  name: string;
+  description: string;
+  created_by: string;
+  created_at: number;
+  updated_at: number;
+  track_count: number;
+  pinned?: boolean;
+  cover_url?: string;
+  bound_provider?: string;
+  bound_remote_id?: string;
+  last_sync_at?: number;
+  last_sync_error?: string;
+}
+
+export interface PlaylistItem {
+  ord: number;
+  track_ref: string;
+  title: string;
+  artist: string;
+  duration_ms: number;
+  contributors?: Contributor[];
+  added_at: number;
+}
+
+export interface PlaylistDetail {
+  playlist: PlaylistInfo;
+  items: PlaylistItem[];
+  offset: number;
+  limit: number;
+}
+
+export interface AccountPlaylist {
+  id: string;
+  name: string;
+  cover_url?: string;
+  track_count: number;
+}
+
+export interface LocalMediaInfo {
+  track_ref: string;
+  title: string;
+  artist: string;
+  duration_ms: number;
+  size_bytes: number;
+  uploaded_by: string;
+  created_at: number;
+}
+
+export interface CacheEntry {
+  track_ref: string;
+  file_path: string;
+  size_bytes: number;
+  bitrate_kbps: number;
+  last_accessed_at: number;
+  created_at: number;
+}
+
+export interface DownloadStatus {
+  track_ref: string;
+  fetched_bytes: number;
+  total_bytes: number;
+  started_at: number;
+  finished_at?: number;
+  status: 'downloading' | 'ok' | 'failed';
+  error?: string;
+}
+
+export interface CacheOverview {
+  entries: CacheEntry[];
+  downloads: DownloadStatus[];
+  history: DownloadStatus[];
+  total_bytes: number;
+  max_bytes: number;
+}
+
+export interface PlayerInfo {
+  id: string;
+  name: string;
+  active: boolean;
+  key_configured: boolean;
+  online: boolean;
+  room_id?: string;
+  device?: string;
+  version?: string;
+  caps: string[];
+  volume?: number;
+  muted?: boolean;
+  created_at: number;
+  updated_at: number;
+  last_seen_at?: number | null;
+  connected_at?: number;
+}
+
+export interface PlayerCredentialResult {
+  player: PlayerInfo;
+  key: string;
+}
+
+export interface RoomPlayerInfo {
+  id: string;
+  name: string;
+  active: boolean;
+  bound: boolean;
+  online: boolean;
+  device?: string;
+  room_id?: string;
+  volume: number;
+  muted: boolean;
+}
+
+export interface RoomOutput {
+  volume: number | null;
+  updated_at?: number;
+}
+
+export interface IntegrationInfo {
+  id: string;
+  name: string;
+  active: boolean;
+  created_at: number;
+  updated_at: number;
+  last_used_at?: number;
+}
+
+export interface IntegrationCredentialResult {
+  integration: IntegrationInfo;
+  token: string;
+}
+
+export interface IntegrationScopeBindingInfo {
+  integration_id: string;
+  adapter_id: string;
+  scope_type: string;
+  scope_id: string;
+  room_id: string;
+}
+
+export interface IntegrationSubjectLinkInfo {
+  integration_id: string;
+  adapter_id: string;
+  scope_type: string;
+  scope_id: string;
+  subject_id: string;
+  principal_id: string;
 }

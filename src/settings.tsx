@@ -1,7 +1,7 @@
 import type { DerivedComponentProps, ObservableSource } from '@orahako/sdk';
-import { Button, Input, SettingsSection, Slider, Switch } from '@orahako/ui-primitives';
-import { useEffect, useState } from 'react';
+import { Button, Input, ResponsiveSelect, SettingsSection, Slider, Switch } from '@orahako/ui-primitives';
 import { toast } from 'sonner';
+import { DEFAULT_SERVER_URLS, normalizeHttpBase } from './config';
 import type { YuzuControllerActions, YuzuControllerState } from './controller';
 import type { YuzuDictionary } from './i18n';
 import type { yuzuStore } from './store';
@@ -9,6 +9,7 @@ import type { yuzuStore } from './store';
 export interface YuzuSettingsInject {
   hooks: {
     state: ObservableSource<YuzuControllerState>;
+    hydrated: ObservableSource<boolean>;
   };
   controller: YuzuControllerActions;
 }
@@ -26,25 +27,31 @@ export function YuzuSettingsCategory({
   useStore,
   actions: storeActions,
   useState: useControllerState,
+  useHydrated,
   controller: ctrl,
 }: YuzuSettingsProps) {
   const settings = useStore();
   const state = useControllerState();
 
-  const [serverUrl, setServerUrl] = useState(settings.serverUrl);
-  const [nickname, setNickname] = useState(settings.nickname);
-
-  useEffect(() => {
-    setServerUrl(settings.serverUrl);
-    setNickname(settings.nickname);
-  }, [settings.serverUrl, settings.nickname]);
+  const hydrated = useHydrated();
+  const drafts = settings.formDrafts ?? {};
+  const serverUrl = drafts['connection.serverUrl'] ?? settings.serverUrl;
+  const nickname = drafts['connection.nickname'] ?? settings.nickname;
+  const normalizedServerUrl = normalizeHttpBase(serverUrl);
+  const serverPreset = serverUrl.trim() && DEFAULT_SERVER_URLS.includes(normalizedServerUrl) ? normalizedServerUrl : 'custom';
+  const serverItems = [
+    ...DEFAULT_SERVER_URLS.map((url) => ({ value: url, label: new URL(url).host })),
+    { value: 'custom', label: t('customServer') },
+  ];
 
   const handleSave = async () => {
     try {
       await ctrl.connectAndJoin({
         serverUrl,
         nickname,
-        roomId: state.currentRoomId || settings.lastRoomId || undefined,
+        roomId: normalizedServerUrl === settings.serverUrl
+          ? state.currentRoomId || settings.lastRoomId || undefined
+          : undefined,
       });
       toast.success(t('statusOnline'));
     } catch (error) {
@@ -53,32 +60,57 @@ export function YuzuSettingsCategory({
   };
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex min-w-0 flex-col gap-4">
       <SettingsSection title={t('settingsTitle')}>
-        <div className="flex flex-col gap-3 p-4">
+        <fieldset disabled={!hydrated} className="flex min-w-0 flex-col gap-3 p-4">
           <div className="flex flex-col gap-1.5">
-            <label className="text-xs font-medium text-foreground">{t('serverUrl')}</label>
-            <Input value={serverUrl} onChange={(e) => setServerUrl(e.target.value)} />
-          </div>
-
-          <div className="flex flex-col gap-1.5">
-            <label className="text-xs font-medium text-foreground">{t('nickname')}</label>
-            <Input value={nickname} onChange={(e) => setNickname(e.target.value)} />
-          </div>
-
-          <div className="flex items-center justify-between pt-1">
-            <span className="text-sm text-foreground">{t('autoListen')}</span>
-            <Switch
-              checked={settings.autoListen}
-              onCheckedChange={(checked) => ctrl.setAutoListen(checked)}
+            <label htmlFor="yuzu-settings-server" className="text-xs font-medium text-foreground">{t('serverUrl')}</label>
+            <ResponsiveSelect
+              id="yuzu-settings-server-preset"
+              value={serverPreset}
+              onValueChange={(value) => storeActions.setFormDraft('connection.serverUrl', value === 'custom' ? '' : value)}
+              items={serverItems}
+              title={t('serverUrl')}
+              ariaLabel={t('serverUrl')}
+              nested
+              className="min-w-0"
+            />
+            <Input
+              id="yuzu-settings-server"
+              type="url"
+              value={serverUrl}
+              onChange={(e) => storeActions.setFormDraft('connection.serverUrl', e.target.value)}
+              autoCapitalize="none"
+              spellCheck={false}
+              className="min-w-0"
             />
           </div>
 
-          <div className="flex items-center justify-between">
-            <span className="text-sm text-foreground">{t('showMiniPlayer')}</span>
+          <div className="flex flex-col gap-1.5">
+            <label htmlFor="yuzu-settings-nickname" className="text-xs font-medium text-foreground">{t('nickname')}</label>
+            <Input
+              id="yuzu-settings-nickname"
+              value={nickname}
+              onChange={(e) => storeActions.setFormDraft('connection.nickname', e.target.value)}
+              className="min-w-0"
+            />
+          </div>
+
+          <div className="flex items-center justify-between gap-3 pt-1">
+            <span className="min-w-0 break-words text-sm text-foreground">{t('autoListen')}</span>
+            <Switch
+              checked={settings.autoListen}
+              onCheckedChange={(checked) => ctrl.setAutoListen(checked)}
+              className="shrink-0"
+            />
+          </div>
+
+          <div className="flex items-center justify-between gap-3">
+            <span className="min-w-0 break-words text-sm text-foreground">{t('showMiniPlayer')}</span>
             <Switch
               checked={settings.showMiniPlayer}
               onCheckedChange={(checked) => storeActions.setShowMiniPlayer(checked)}
+              className="shrink-0"
             />
           </div>
 
@@ -98,15 +130,15 @@ export function YuzuSettingsCategory({
             />
           </div>
 
-          <div className="flex justify-end gap-2 pt-2">
+          <div className="flex flex-wrap justify-end gap-2 pt-2">
             {state.connStatus === 'online' && (
               <Button variant="outline" onClick={() => ctrl.disconnect()}>
                 {t('disconnect')}
               </Button>
             )}
-            <Button onClick={() => void handleSave()}>{t('saveAndConnect')}</Button>
+            <Button className="h-auto min-h-9 whitespace-normal text-center" onClick={() => void handleSave()}>{t('saveAndConnect')}</Button>
           </div>
-        </div>
+        </fieldset>
       </SettingsSection>
     </div>
   );

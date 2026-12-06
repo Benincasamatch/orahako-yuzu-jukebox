@@ -1,0 +1,139 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import type { PluginKeyValueStorage, PluginStorageService } from '@orahako/sdk';
+import { DEFAULT_SERVER_URL, roomCredentialKey } from '../src/config.ts';
+import { yuzuStore, type YuzuStoreHandle } from '../src/store.ts';
+
+const OTHER_SERVER = 'https://other.example.test';
+
+function createStorage(initial?: string): {
+  service: PluginStorageService;
+  secure: Map<string, string>;
+  local: Map<string, string>;
+  written: Promise<void>;
+} {
+  const secure = new Map<string, string>();
+  const local = new Map<string, string>();
+  if (initial !== undefined) secure.set('settings', initial);
+  const { promise: written, resolve: finishWrite } = Promise.withResolvers<void>();
+  const backend = (values: Map<string, string>): PluginKeyValueStorage => ({
+    async getItem(key) { return values.get(key) ?? null; },
+    async setItem(key, value) { values.set(key, value); finishWrite(); },
+    async removeItem(key) { values.delete(key); },
+  });
+  return { service: { secure: backend(secure), local: backend(local) }, secure, local, written };
+}
+
+async function hydrate(store: YuzuStoreHandle): Promise<void> {
+  if (store.hydrated.getSnapshot()) return;
+  const { promise, resolve } = Promise.withResolvers<void>();
+  const unsubscribe = store.hydrated.subscribe(() => {
+    if (!store.hydrated.getSnapshot()) return;
+    unsubscribe();
+    resolve();
+  });
+  await promise;
+}
+
+describe('secure plugin persistence', () => {
+  it('restores old settings without draft and room credential fields', async () => {
+    const storage = createStorage(JSON.stringify({
+      version: 1,
+      state: {
+        serverUrl: DEFAULT_SERVER_URL,
+        nickname: 'Existing listener',
+        sessionToken: 'existing-token',
+        adminPassword: 'existing-admin-password',
+        lastRoomId: 'protected-room',
+      },
+    }));
+    const store = yuzuStore.create(storage.service);
+    try {
+      await hydrate(store);
+      const settings = store.source.getSnapshot();
+      assert.equal(settings.nickname, 'Existing listener');
+      assert.equal(settings.sessionToken, 'existing-token');
+      assert.equal(settings.adminPassword, 'existing-admin-password');
+      assert.equal(settings.lastRoomId, 'protected-room');
+      assert.deepEqual(settings.formDrafts, {});
+      assert.deepEqual(settings.roomPasswords, {});
+    } finally {
+      store.dispose();
+    }
+  });
+
+  it('restores exact unfinished drafts and credentials without committing draft connection settings', async () => {
+    const storage = createStorage();
+    const store = yuzuStore.create(storage.service);
+    await hydrate(store);
+    const passwordKey = `connection.password.${roomCredentialKey(DEFAULT_SERVER_URL, 'private')}`;
+    store.actions.setFormDraft('connection.serverUrl', ' https://custom.example/path/ ');
+    store.actions.setFormDraft('connection.nickname', '  Unfinished nickname  ');
+    store.actions.setFormDraft(passwordKey, ' unfinished password ');
+    store.actions.setFormDraft('admin.room.description', 'Line one\nLine two');
+    store.actions.setFormDraft('library.playlist.name', '');
+    store.actions.setNickname('Saved listener');
+    store.actions.setAdminPassword('saved-admin-password');
+    store.actions.setRoomPassword(DEFAULT_SERVER_URL, 'private', 'successful-room-password');
+    store.dispose();
+    await storage.written;
+
+    const restored = yuzuStore.create(storage.service);
+    try {
+      await hydrate(restored);
+      const settings = restored.source.getSnapshot();
+      assert.equal(settings.serverUrl, DEFAULT_SERVER_URL);
+      assert.equal(settings.nickname, 'Saved listener');
+      assert.equal(settings.adminPassword, 'saved-admin-password');
+      assert.deepEqual(settings.formDrafts, {
+        'connection.serverUrl': ' https://custom.example/path/ ',
+        'connection.nickname': '  Unfinished nickname  ',
+        [passwordKey]: ' unfinished password ',
+        'admin.room.description': 'Line one\nLine two',
+        'library.playlist.name': '',
+      });
+      assert.equal(settings.roomPasswords[roomCredentialKey(DEFAULT_SERVER_URL, 'private')], 'successful-room-password');
+      assert.equal(storage.local.size, 0);
+    } finally {
+      restored.dispose();
+    }
+  });
+
+  it('isolates matching room ids across servers and clears only the explicitly selected room password', () => {
+    const store = yuzuStore.create();
+    try {
+      const otherServer = OTHER_SERVER;
+      store.actions.setRoomPassword(` ${DEFAULT_SERVER_URL}/ `, 'same-id', 'first-secret');
+      store.actions.setRoomPassword(otherServer, 'same-id', 'second-secret');
+      store.actions.setRoomPassword(DEFAULT_SERVER_URL, 'other-id', 'third-secret');
+      store.actions.setRoomPassword(DEFAULT_SERVER_URL, 'same-id', '');
+      const passwords = store.source.getSnapshot().roomPasswords;
+      assert.equal(passwords[roomCredentialKey(DEFAULT_SERVER_URL, 'same-id')], '');
+      assert.equal(passwords[roomCredentialKey(otherServer, 'same-id')], 'second-secret');
+      assert.equal(passwords[roomCredentialKey(DEFAULT_SERVER_URL, 'other-id')], 'third-secret');
+    } finally {
+      store.dispose();
+    }
+  });
+
+  it('preserves a same-server session but never carries its token or room to a different server', () => {
+    const store = yuzuStore.create();
+    try {
+      store.actions.setSessionToken('first-token');
+      store.actions.setAdminPassword('first-admin-password');
+      store.actions.setLastRoomId('first-room');
+      store.actions.setRoomPassword(DEFAULT_SERVER_URL, 'first-room', 'first-room-password');
+      store.actions.setServerUrl(` ${DEFAULT_SERVER_URL}/ `);
+      assert.equal(store.source.getSnapshot().sessionToken, 'first-token');
+      assert.equal(store.source.getSnapshot().lastRoomId, 'first-room');
+      store.actions.setServerUrl(OTHER_SERVER);
+      const settings = store.source.getSnapshot();
+      assert.equal(settings.sessionToken, '');
+      assert.equal(settings.adminPassword, '');
+      assert.equal(settings.lastRoomId, '');
+      assert.equal(settings.roomPasswords[roomCredentialKey(DEFAULT_SERVER_URL, 'first-room')], 'first-room-password');
+    } finally {
+      store.dispose();
+    }
+  });
+});

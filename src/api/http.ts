@@ -1,14 +1,16 @@
 import type { PluginHttpService } from '@orahako/sdk';
-import { resolveHttpUrl } from '../config';
+import { resolveHttpUrl } from '../config.ts';
 import type {
+  AuthOk,
   LyricsResponse,
+  OidcConfig,
   RadioCatalogItem,
   RoomCapabilities,
   RoomSummary,
   SearchProvider,
   SearchTrackItem,
 } from '../protocol/types';
-import { YuzuError } from '../protocol/types';
+import { YuzuError } from '../protocol/types.ts';
 
 export interface SearchTracksParams {
   provider?: string;
@@ -19,28 +21,41 @@ export interface SearchTracksParams {
 }
 
 export class YuzuHttpApi {
-  constructor(
-    private readonly http: PluginHttpService,
-    private getBaseUrl: () => string,
-  ) {}
+  private readonly http: PluginHttpService;
+  private getBaseUrl: () => string;
+
+  constructor(http: PluginHttpService, getBaseUrl: () => string) {
+    this.http = http;
+    this.getBaseUrl = getBaseUrl;
+  }
 
   setBaseUrlGetter(getter: () => string): void {
     this.getBaseUrl = getter;
   }
 
-  private async getJson<T>(path: string, token?: string): Promise<T> {
+  private async sendJson<T>(
+    method: 'GET' | 'POST',
+    path: string,
+    options?: { token?: string; body?: unknown },
+  ): Promise<T> {
     const url = resolveHttpUrl(this.getBaseUrl(), path);
     const headers: Record<string, string> = {
       accept: 'application/json',
     };
-    if (token) {
-      headers.authorization = `Bearer ${token}`;
+    if (options?.token) {
+      headers.authorization = `Bearer ${options.token}`;
+    }
+    let body: string | undefined;
+    if (options?.body !== undefined) {
+      headers['content-type'] = 'application/json';
+      body = JSON.stringify(options.body);
     }
 
     const res = await this.http.send({
       url,
-      method: 'GET',
+      method,
       headers,
+      body,
       redirect: 'follow',
     });
     const bodyText = await res.text();
@@ -49,10 +64,19 @@ export class YuzuHttpApi {
       let code = 'internal';
       let message = `HTTP ${res.status}`;
       try {
-        const parsed = JSON.parse(bodyText) as { code?: string; message?: string; error?: string };
-        if (parsed.code) code = parsed.code;
-        if (parsed.message) message = parsed.message;
-        else if (parsed.error) message = parsed.error;
+        const parsed = JSON.parse(bodyText) as {
+          code?: string;
+          message?: string;
+          error?: string | { code?: string; message?: string };
+        };
+        if (typeof parsed.code === 'string') code = parsed.code;
+        if (typeof parsed.error === 'string') {
+          message = parsed.error;
+        } else if (parsed.error !== null && typeof parsed.error === 'object') {
+          if (typeof parsed.error.code === 'string') code = parsed.error.code;
+          if (typeof parsed.error.message === 'string') message = parsed.error.message;
+        }
+        if (typeof parsed.message === 'string') message = parsed.message;
       } catch {
         // Ignore non-JSON error body
       }
@@ -65,7 +89,9 @@ export class YuzuHttpApi {
       throw new YuzuError('internal', 'Invalid JSON response from Yuzu server');
     }
   }
-
+  private async getJson<T>(path: string, token?: string): Promise<T> {
+    return this.sendJson<T>('GET', path, { token });
+  }
   async listRooms(token?: string): Promise<RoomSummary[]> {
     const raw = await this.getJson<RoomSummary[] | { rooms?: RoomSummary[] }>('/api/v1/rooms', token);
     if (Array.isArray(raw)) return raw;
@@ -73,22 +99,52 @@ export class YuzuHttpApi {
   }
 
   async getRoomCapabilities(roomId: string, token?: string): Promise<RoomCapabilities> {
-    return this.getJson<RoomCapabilities>(
+    const raw = await this.getJson<RoomCapabilities | { capabilities?: RoomCapabilities }>(
       `/api/v1/rooms/${encodeURIComponent(roomId)}/capabilities`,
       token,
     );
+    if (raw !== null && typeof raw === 'object' && 'capabilities' in raw) {
+      const nested: unknown = raw.capabilities;
+      if (nested !== null && typeof nested === 'object') {
+        return nested as RoomCapabilities;
+      }
+    }
+    return raw as RoomCapabilities;
   }
 
   async listProviders(token?: string): Promise<SearchProvider[]> {
-    const raw = await this.getJson<SearchProvider[] | { providers?: SearchProvider[] }>(
+    const raw = await this.getJson<ProviderWire[] | { providers?: ProviderWire[] }>(
       '/api/v1/providers',
       token,
     );
-    if (Array.isArray(raw)) return raw;
-    return Array.isArray(raw.providers) ? raw.providers : [];
+    const items = Array.isArray(raw) ? raw : Array.isArray(raw.providers) ? raw.providers : [];
+    return items.map((item) => ({
+      ...item,
+      name: item.name || item.id,
+    }));
   }
 
   async searchTracks(params: SearchTracksParams, token?: string): Promise<SearchTrackItem[]> {
+    if (!params.provider) {
+      const providers = await this.listProviders(token).catch(() => []);
+      if (providers.length > 0) {
+        const settled = await Promise.allSettled(
+          providers.map((provider) => this.searchTracks({ ...params, provider: provider.id }, token)),
+        );
+        const seen = new Set<string>();
+        const merged: SearchTrackItem[] = [];
+        for (const result of settled) {
+          if (result.status !== 'fulfilled') continue;
+          for (const item of result.value) {
+            if (seen.has(item.track_ref)) continue;
+            seen.add(item.track_ref);
+            merged.push(item);
+          }
+        }
+        return merged;
+      }
+    }
+
     const query = new URLSearchParams();
     query.set('q', params.q);
     if (params.provider) query.set('provider', params.provider);
@@ -110,11 +166,56 @@ export class YuzuHttpApi {
   }
 
   async getRadioCatalog(token?: string): Promise<RadioCatalogItem[]> {
-    const raw = await this.getJson<
-      RadioCatalogItem[] | { sources?: RadioCatalogItem[]; items?: RadioCatalogItem[] }
-    >('/api/v1/radio/catalog', token);
-    if (Array.isArray(raw)) return raw;
-    if (Array.isArray(raw.sources)) return raw.sources;
-    return Array.isArray(raw.items) ? raw.items : [];
+    const raw = await this.getJson<RadioCatalogWire | RadioCatalogEnvelope>(
+      '/api/v1/radio/catalog',
+      token,
+    );
+    const items: RadioCatalogWire = Array.isArray(raw) ? raw : raw.entries ?? raw.sources ?? raw.items ?? [];
+    return items
+      .map((item) => {
+        const source = item.source || item.spec || '';
+        return {
+          source,
+          name: item.name || source,
+          description: item.description ?? item.detail,
+          finite: item.finite,
+        };
+      })
+      .filter((item) => item.source.length > 0);
   }
+  async getOidcConfig(): Promise<OidcConfig | null> {
+    try {
+      return await this.getJson<OidcConfig>('/api/v1/auth/oidc/config');
+    } catch (error) {
+      if (error instanceof YuzuError && error.code === 'not_found') {
+        return null;
+      }
+      throw error;
+    }
+  }
+
+  async oidcAuth(idToken: string, accessToken?: string): Promise<AuthOk> {
+    return this.sendJson<AuthOk>('POST', '/api/v1/auth/oidc', {
+      body: {
+        id_token: idToken,
+        ...(accessToken ? { access_token: accessToken } : {}),
+      },
+    });
+  }
+}
+
+type ProviderWire = Omit<SearchProvider, 'name'> & { name?: string };
+
+interface RadioCatalogWireItem extends Partial<RadioCatalogItem> {
+  provider?: string;
+  spec?: string;
+  detail?: string;
+}
+
+type RadioCatalogWire = RadioCatalogWireItem[];
+
+interface RadioCatalogEnvelope {
+  sources?: RadioCatalogWire;
+  items?: RadioCatalogWire;
+  entries?: RadioCatalogWire;
 }
