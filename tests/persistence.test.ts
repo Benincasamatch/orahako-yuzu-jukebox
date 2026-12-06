@@ -15,7 +15,8 @@ function createStorage(initial?: string): {
   const secure = new Map<string, string>();
   const local = new Map<string, string>();
   if (initial !== undefined) secure.set('settings', initial);
-  const { promise: written, resolve: finishWrite } = Promise.withResolvers<void>();
+  let finishWrite!: () => void;
+  const written = new Promise<void>((resolve) => { finishWrite = resolve; });
   const backend = (values: Map<string, string>): PluginKeyValueStorage => ({
     async getItem(key) { return values.get(key) ?? null; },
     async setItem(key, value) { values.set(key, value); finishWrite(); },
@@ -26,7 +27,8 @@ function createStorage(initial?: string): {
 
 async function hydrate(store: YuzuStoreHandle): Promise<void> {
   if (store.hydrated.getSnapshot()) return;
-  const { promise, resolve } = Promise.withResolvers<void>();
+  let resolve!: () => void;
+  const promise = new Promise<void>((finish) => { resolve = finish; });
   const unsubscribe = store.hydrated.subscribe(() => {
     if (!store.hydrated.getSnapshot()) return;
     unsubscribe();
@@ -88,7 +90,6 @@ describe('secure plugin persistence', () => {
       assert.deepEqual(settings.formDrafts, {
         'connection.serverUrl': ' https://custom.example/path/ ',
         'connection.nickname': '  Unfinished nickname  ',
-        [passwordKey]: ' unfinished password ',
         'admin.room.description': 'Line one\nLine two',
         'library.playlist.name': '',
       });
@@ -132,6 +133,33 @@ describe('secure plugin persistence', () => {
       assert.equal(settings.adminPassword, '');
       assert.equal(settings.lastRoomId, '');
       assert.equal(settings.roomPasswords[roomCredentialKey(DEFAULT_SERVER_URL, 'first-room')], 'first-room-password');
+    } finally {
+      store.dispose();
+    }
+  });
+
+  it('removes legacy password drafts and nested credentials while retaining successful room passwords', async () => {
+    const storage = createStorage(JSON.stringify({ version: 1, state: {
+      formDrafts: {
+        'login:password': 'admin-secret',
+        'connection.password.room': 'temporary-password',
+        'admin.room': JSON.stringify({ name: 'Room', guestPassword: 'guest-secret', policy: { queue_limits: { member: 5 } }, nested: { api_key: 'key-secret', label: 'Keep' } }),
+        'connection.nickname': 'Draft name',
+      },
+      roomPasswords: { room: 'confirmed-password' },
+    } }));
+    const store = yuzuStore.create(storage.service);
+    try {
+      await hydrate(store);
+      assert.deepEqual(store.source.getSnapshot().formDrafts, {
+        'admin.room': JSON.stringify({ name: 'Room', policy: { queue_limits: { member: 5 } }, nested: { label: 'Keep' } }),
+        'connection.nickname': 'Draft name',
+      });
+      assert.equal(store.source.getSnapshot().roomPasswords.room, 'confirmed-password');
+      store.actions.setFormDraft('admin.room', JSON.stringify({ name: 'New', password: 'secret' }));
+      assert.equal(store.source.getSnapshot().formDrafts['admin.room'], JSON.stringify({ name: 'New' }));
+      store.actions.clearFormDraft('admin.room');
+      assert.equal(Object.hasOwn(store.source.getSnapshot().formDrafts, 'admin.room'), false);
     } finally {
       store.dispose();
     }

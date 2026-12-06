@@ -1,0 +1,410 @@
+import assert from 'node:assert/strict';
+import { describe, it, type TestContext } from 'node:test';
+import type { HttpRequest, PluginHttpService, PluginStorageService } from '@orahako/sdk';
+import { YuzuController } from '../src/controller.ts';
+import { YuzuHttpApi } from '../src/api/http.ts';
+import type { TransportLike } from '../src/protocol/client.ts';
+import type { AuthOk, Envelope, Playback } from '../src/protocol/types.ts';
+import { yuzuStore } from '../src/store.ts';
+
+type WireRequest = Envelope<{ session_token?: string; room_id?: string; client_time?: number }>;
+
+function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((yes) => { resolve = yes; });
+  return { promise, resolve };
+}
+
+class TestAudio extends EventTarget {
+  src = '';
+  currentTime = 0;
+  readyState = 4;
+  networkState = 1;
+  seeking = false;
+  ended = false;
+  paused = true;
+  volume = 1;
+  muted = false;
+  preload = '';
+  playbackRate = 1;
+  plays = 0;
+  play(): Promise<void> { this.paused = false; this.plays += 1; return Promise.resolve(); }
+  pause(): void { this.paused = true; }
+  load(): void {}
+  removeAttribute(name: string): void { if (name === 'src') this.src = ''; }
+}
+
+class TestMetadata {
+  readonly title: string;
+  readonly artist: string;
+  readonly album: string;
+  readonly artwork: MediaImage[];
+  constructor(data: MediaMetadataInit) {
+    this.title = data.title ?? '';
+    this.artist = data.artist ?? '';
+    this.album = data.album ?? '';
+    this.artwork = data.artwork ?? [];
+  }
+}
+
+function installGlobal(context: TestContext, name: string, value: unknown): void {
+  const original = Object.getOwnPropertyDescriptor(globalThis, name);
+  Object.defineProperty(globalThis, name, { configurable: true, writable: true, value });
+  context.after(() => {
+    if (original) Object.defineProperty(globalThis, name, original);
+    else Reflect.deleteProperty(globalThis, name);
+  });
+}
+
+function trackPlayback(roomId: string): Playback {
+  return {
+    current: { entry_id: roomId, track_ref: `p:${roomId}`, title: roomId, artist: 'Artist', duration_ms: 180_000, requested_by: 'listener', added_at: 1000, stream_url: '/stream', cover_url: '/cover.jpg' },
+    position_ms: 10000, updated_at: Date.now(), playing: true, rate: 1,
+  };
+}
+
+function fixture(context: TestContext, store = yuzuStore.create()) {
+  const audio = new TestAudio();
+  const handlers = new Map<MediaSessionAction, MediaSessionActionHandler | null>();
+  const media = {
+    metadata: null as TestMetadata | null,
+    playbackState: 'none',
+    position: undefined as MediaPositionState | undefined,
+    setActionHandler(action: MediaSessionAction, handler: MediaSessionActionHandler | null) { handlers.set(action, handler); },
+    setPositionState(position?: MediaPositionState) { this.position = position; },
+  };
+  installGlobal(context, 'Audio', class { constructor() { return audio; } });
+  installGlobal(context, 'navigator', { mediaSession: media });
+  installGlobal(context, 'MediaMetadata', TestMetadata);
+  const requests: WireRequest[] = [];
+  const sockets: TransportLike[] = [];
+  const revocations: Array<{ url: string; token: string }> = [];
+  context.mock.method(globalThis, 'fetch', async (input: string | URL | Request, init?: RequestInit) => {
+    revocations.push({ url: String(input), token: new Headers(init?.headers).get('authorization') ?? '' });
+    return new Response('{"ok":true}', { status: 200 });
+  });
+  let receive: ((request: WireRequest, socket: TransportLike) => boolean) | undefined;
+  let roomCapabilities = { controller: true };
+  let httpStatus = 200;
+  const reply = (socket: TransportLike, request: Envelope, data: unknown = {}): void => {
+    socket.onmessage?.({ data: JSON.stringify({ type: `${request.type}.ok`, ref: request.ref, data }) });
+  };
+  const broadcast = (type: string, data: unknown, socket = sockets.at(-1)!): void => {
+    socket.onmessage?.({ data: JSON.stringify({ type, data }) });
+  };
+  const snapshots = (roomId: string, socket = sockets.at(-1)!): void => {
+    const playback = trackPlayback(roomId);
+    broadcast('playback.changed', playback, socket);
+    broadcast('queue.snapshot', { revision: 1, part: 0, items: [playback.current], done: true }, socket);
+    broadcast('listeners.changed', { listeners: [{ id: roomId, name: roomId }] }, socket);
+    broadcast('radio.changed', { radio: null }, socket);
+  };
+  installGlobal(context, 'WebSocket', class implements TransportLike {
+    onmessage: TransportLike['onmessage'] = null;
+    onopen: TransportLike['onopen'] = null;
+    onclose: TransportLike['onclose'] = null;
+    onerror: TransportLike['onerror'] = null;
+    constructor() { sockets.push(this); queueMicrotask(() => this.onopen?.()); }
+    close(): void { this.onclose?.(); }
+    send(payload: string): void {
+      // These requests are serialized by the controller running in this test.
+      const request = JSON.parse(payload) as WireRequest;
+      requests.push(request);
+      queueMicrotask(() => {
+        if (receive?.(request, this)) return;
+        if (request.type === 'auth') {
+          const token = request.data.session_token ?? 'session-token';
+          reply(this, request, { session_token: token, identity: { id: 'user', name: 'User', kind: token === 'oidc-token' ? 'oidc' : 'guest', roles: ['listener'] } });
+        } else if (request.type === 'room.join') {
+          reply(this, request);
+          snapshots(request.data.room_id!, this);
+        } else if (request.type === 'ping') {
+          reply(this, request, { client_time: request.data.client_time, server_time: Date.now() });
+        } else {
+          reply(this, request);
+        }
+      });
+    }
+  });
+  const http = { send: async (request: HttpRequest) => {
+    const data = httpStatus === 401 ? { code: 'unauthorized', message: 'expired' }
+      : request.url.includes('/capabilities') ? roomCapabilities
+      : request.url.includes('/lyrics') ? {} : [];
+    return { status: httpStatus, headers: {}, url: request.url, text: async () => JSON.stringify(data), arrayBuffer: async () => new ArrayBuffer(0) };
+  } } as PluginHttpService;
+  const api = new YuzuHttpApi(http, () => store.source.getSnapshot().serverUrl);
+  const controller = new YuzuController(store, api, (key) => key);
+  context.after(() => { controller.dispose(); store.dispose(); });
+  return {
+    audio, handlers, media, requests, sockets, store, api, controller, revocations, reply, broadcast, snapshots,
+    intercept(handler: NonNullable<typeof receive>) { receive = handler; },
+    setCapabilities(controller: boolean) { roomCapabilities = { controller }; },
+    setHttpStatus(status: number) { httpStatus = status; },
+  };
+}
+
+async function turn(): Promise<void> { await new Promise<void>((resolve) => setImmediate(resolve)); }
+
+describe('controller lifecycle', () => {
+  it('applies hydrated autoListen=false before creating the playback renderer', async (context) => {
+    const stored = deferred<string | null>();
+    const area = { getItem: () => stored.promise, setItem: async () => {}, removeItem: async () => {} };
+    const storage: PluginStorageService = { local: area, secure: area };
+    const store = yuzuStore.create(storage);
+    const test = fixture(context, store);
+    const bootstrap = test.controller.bootstrap();
+    stored.resolve(JSON.stringify({ version: 2, state: { autoListen: false, volume: 0.25, muted: true, sessionToken: 'saved-token', lastRoomId: 'room' } }));
+    await bootstrap;
+    assert.equal(test.controller.state.getSnapshot().personalPaused, true);
+    assert.equal(test.audio.paused, true);
+    assert.equal(test.audio.plays, 0);
+    assert.equal(test.audio.volume, 0.25);
+    assert.equal(test.audio.muted, true);
+  });
+
+  it('cancels hydration waiters on disconnect without opening a socket', async (context) => {
+    const stored = deferred<string | null>();
+    const area = { getItem: () => stored.promise, setItem: async () => {}, removeItem: async () => {} };
+    const test = fixture(context, yuzuStore.create({ local: area, secure: area }));
+    const connecting = test.controller.connectAndJoin({ roomId: 'room' });
+    test.controller.disconnect();
+    await connecting;
+    stored.resolve(null);
+    await turn();
+    assert.equal(test.sockets.length, 0);
+  });
+
+  it('uses resolved artwork and idempotent local media controls with the paused audio position', async (context) => {
+    context.mock.timers.enable({ apis: ['setInterval'] });
+    const test = fixture(context);
+    await test.controller.connectAndJoin({ serverUrl: 'https://music.example.org', roomId: 'room' });
+    assert.equal(test.media.metadata?.artwork[0].src, 'https://music.example.org/cover.jpg');
+    test.handlers.get('pause')?.({ action: 'pause' });
+    test.audio.currentTime = 17.25;
+    test.handlers.get('pause')?.({ action: 'pause' });
+    assert.equal(test.controller.state.getSnapshot().personalPaused, true);
+    assert.equal(test.controller.getDisplayPositionMs(), 17250);
+    assert.equal(test.media.playbackState, 'paused');
+    context.mock.timers.tick(500);
+    assert.equal(test.media.position?.position, 17.25);
+    test.handlers.get('play')?.({ action: 'play' });
+    const plays = test.audio.plays;
+    test.handlers.get('play')?.({ action: 'play' });
+    assert.equal(test.audio.plays, plays);
+    assert.equal(test.controller.state.getSnapshot().personalPaused, false);
+    assert.equal(test.requests.some((request) => request.type === 'playback.pause' || request.type === 'playback.resume'), false);
+    test.controller.dispose();
+    assert.equal(test.media.metadata, null);
+    assert.equal(test.handlers.get('play'), null);
+    assert.equal(test.handlers.get('pause'), null);
+    assert.equal(test.handlers.get('nexttrack'), null);
+  });
+
+  it('exposes nexttrack only with controller permission', async (context) => {
+    const test = fixture(context);
+    test.setCapabilities(false);
+    await test.controller.connectAndJoin({ roomId: 'room' });
+    assert.equal(test.handlers.get('nexttrack'), null);
+    test.setCapabilities(true);
+    await test.controller.joinRoom('room');
+    test.handlers.get('nexttrack')?.({ action: 'nexttrack' });
+    await turn();
+    assert.equal(test.requests.filter((request) => request.type === 'playback.skip').length, 1);
+  });
+
+  it('leaves the old room before installing a new pending snapshot and ignores old broadcasts', async (context) => {
+    const test = fixture(context);
+    await test.controller.connectAndJoin({ roomId: 'old' });
+    test.controller.togglePersonalPause();
+    const oldMessage = test.sockets.at(-1)!.onmessage!;
+    const nextJoin = deferred<{ request: Envelope; socket: TransportLike }>();
+    const leaving = deferred<{ request: Envelope; socket: TransportLike }>();
+    test.intercept((request, socket) => {
+      if (request.type === 'room.leave') {
+        leaving.resolve({ request, socket });
+        return true;
+      }
+      if (request.type === 'room.join' && request.data.room_id === 'new') {
+        nextJoin.resolve({ request, socket });
+        return true;
+      }
+      return false;
+    });
+    const joining = test.controller.joinRoom('new');
+    const held = await leaving.promise;
+    test.snapshots('stale-old');
+    assert.equal(test.controller.state.getSnapshot().playback, null);
+    assert.deepEqual(test.controller.state.getSnapshot().queue, []);
+    assert.equal(test.requests.some((request) => request.type === 'room.join' && request.data.room_id === 'new'), false);
+    test.reply(held.socket, held.request);
+    const next = await nextJoin.promise;
+    oldMessage({ data: JSON.stringify({ type: 'playback.changed', data: trackPlayback('late-old') }) });
+    oldMessage({ data: JSON.stringify({ type: 'queue.snapshot', data: { revision: 99, part: 0, items: [trackPlayback('late-old').current], done: true } }) });
+    test.reply(next.socket, next.request);
+    test.snapshots('new', next.socket);
+    await joining;
+    assert.equal(test.controller.state.getSnapshot().currentRoomId, 'new');
+    assert.deepEqual(test.controller.state.getSnapshot().queue.map((entry) => entry.title), ['new']);
+    assert.equal(test.controller.state.getSnapshot().personalPaused, true);
+    assert.equal(test.audio.paused, true);
+    assert.equal(test.sockets.length, 2);
+  });
+
+  it('cancels a superseded join even when all snapshots arrive before its response', async (context) => {
+    const test = fixture(context);
+    await test.controller.connectAndJoin({ roomId: 'old' });
+    const received = deferred<void>();
+    let held: { request: Envelope; socket: TransportLike } | undefined;
+    test.intercept((request, socket) => {
+      if (request.type !== 'room.join' || request.data.room_id !== 'pending') return false;
+      held = { request, socket };
+      test.snapshots('pending', socket);
+      received.resolve();
+      return true;
+    });
+    const pending = test.controller.joinRoom('pending');
+    const rejected = assert.rejects(pending, /controllerJoinSuperseded/);
+    await received.promise;
+    const replacement = test.controller.joinRoom('replacement');
+    await rejected;
+    await replacement;
+    test.reply(held!.socket, held!.request);
+    assert.equal(test.controller.state.getSnapshot().currentRoomId, 'replacement');
+    assert.deepEqual(test.controller.state.getSnapshot().queue.map((entry) => entry.title), ['replacement']);
+  });
+
+  it('requests a replacement snapshot after an unreferenced initial queue failure', async (context) => {
+    const test = fixture(context);
+    test.intercept((request, socket) => {
+      if (request.type === 'room.join') {
+        test.reply(socket, request);
+        test.broadcast('playback.changed', trackPlayback('room'), socket);
+        test.broadcast('listeners.changed', { listeners: [] }, socket);
+        test.broadcast('radio.changed', { radio: null }, socket);
+        test.broadcast('error', { code: 'queue_snapshot_failed', message: 'database busy' }, socket);
+        return true;
+      }
+      if (request.type === 'queue.sync') {
+        test.broadcast('queue.snapshot', { revision: 1, part: 0, items: [], done: true }, socket);
+        test.reply(socket, request);
+        return true;
+      }
+      return false;
+    });
+    await test.controller.connectAndJoin({ roomId: 'room' });
+    assert.equal(test.controller.state.getSnapshot().queueReady, true);
+    assert.equal(test.controller.state.getSnapshot().currentRoomId, 'room');
+    assert.equal(test.requests.filter((request) => request.type === 'queue.sync').length, 1);
+  });
+
+  it('recovers unreferenced queue errors without overlapping queue.sync requests', async (context) => {
+    const test = fixture(context);
+    await test.controller.connectAndJoin({ roomId: 'room' });
+    const syncing = deferred<{ request: Envelope; socket: TransportLike }>();
+    test.intercept((request, socket) => {
+      if (request.type !== 'queue.sync') return false;
+      syncing.resolve({ request, socket });
+      return true;
+    });
+    const gap = { base_revision: 99, revision: 100, part: 0, ops: [], done: true };
+    test.broadcast('queue.patch', gap);
+    const held = await syncing.promise;
+    test.broadcast('error', { code: 'queue_snapshot_failed', message: 'database busy' });
+    test.broadcast('queue.patch', gap);
+    assert.equal(test.requests.filter((request) => request.type === 'queue.sync').length, 1);
+    assert.match(test.controller.state.getSnapshot().errorMessage, /database busy/);
+    test.broadcast('queue.snapshot', { revision: 100, part: 0, items: [trackPlayback('recovered').current], done: true });
+    test.reply(held.socket, held.request);
+    await turn();
+    assert.equal(test.controller.state.getSnapshot().queueReady, true);
+    assert.deepEqual(test.controller.state.getSnapshot().queue.map((entry) => entry.title), ['recovered']);
+    test.broadcast('queue.patch', { ...gap, base_revision: 200, revision: 201 });
+    await turn();
+    assert.equal(test.requests.filter((request) => request.type === 'queue.sync').length, 2);
+  });
+
+  it('expires credentials on REST 401 and never silently reconnects as guest', async (context) => {
+    const test = fixture(context);
+    await test.controller.connectAndJoin({ roomId: 'room' });
+    test.store.actions.setAdminPassword('saved-admin-password');
+    test.setHttpStatus(401);
+    await test.controller.refreshRooms();
+    assert.equal(test.store.source.getSnapshot().sessionToken, '');
+    assert.equal(test.store.source.getSnapshot().adminPassword, '');
+    assert.equal(test.controller.state.getSnapshot().identity, null);
+    assert.equal(test.controller.state.getSnapshot().errorMessage, 'controllerSessionExpired');
+    assert.equal(test.requests.filter((request) => request.type === 'auth' && !request.data.session_token).length, 1);
+  });
+
+  it('rejects an expired WebSocket token without guest fallback', async (context) => {
+    const test = fixture(context);
+    test.store.actions.setSessionToken('expired-token');
+    test.store.actions.setAdminPassword('saved-admin-password');
+    test.intercept((request, socket) => {
+      if (request.type !== 'auth' || !request.data.session_token) return false;
+      socket.onmessage?.({ data: JSON.stringify({ type: 'error', ref: request.ref, data: { code: 'unauthorized', message: 'expired' } }) });
+      return true;
+    });
+    await assert.rejects(test.controller.connectAndJoin({ roomId: 'room' }), /expired/);
+    assert.equal(test.store.source.getSnapshot().sessionToken, '');
+    assert.equal(test.store.source.getSnapshot().adminPassword, '');
+    assert.equal(test.requests.some((request) => request.type === 'auth' && !request.data.session_token), false);
+  });
+
+  it('revokes the current token on admin logout and clears local credentials immediately', async (context) => {
+    const test = fixture(context);
+    await test.controller.connectAndJoin({ roomId: 'room' });
+    test.store.actions.setAdminPassword('password');
+    const logout = test.controller.logoutAdmin();
+    assert.equal(test.store.source.getSnapshot().sessionToken, '');
+    assert.equal(test.store.source.getSnapshot().adminPassword, '');
+    await logout;
+    assert.equal(test.revocations[0].token, 'Bearer session-token');
+    assert.match(test.revocations[0].url, /\/api\/v1\/auth\/session$/);
+    assert.equal(test.requests.filter((request) => request.type === 'auth' && !request.data.session_token).length, 1);
+  });
+
+  it('allows ordinary OIDC members to finish login without admin roles', async (context) => {
+    const test = fixture(context);
+    const auth: AuthOk = { session_token: 'oidc-token', identity: { id: 'member', name: 'Member', kind: 'oidc', roles: ['listener'] } };
+    context.mock.method(test.api, 'oidcAuth', async () => auth);
+    const identity = await test.controller.loginWithOidcTokens('id-token');
+    assert.equal(identity.kind, 'oidc');
+    assert.deepEqual(identity.roles, ['listener']);
+    assert.equal(test.store.source.getSnapshot().sessionToken, 'oidc-token');
+  });
+
+  it('revokes late OIDC sessions after cancellation instead of storing them', async (context) => {
+    const test = fixture(context);
+    const response = deferred<AuthOk>();
+    const abort = new AbortController();
+    context.mock.method(test.api, 'oidcAuth', () => response.promise);
+    const login = test.controller.loginWithOidcTokens('id-token', undefined, abort.signal);
+    abort.abort();
+    response.resolve({ session_token: 'late-token', identity: { id: 'member', name: 'Member', kind: 'oidc', roles: ['listener'] } });
+    await assert.rejects(login, (error: unknown) => error instanceof DOMException && error.name === 'AbortError');
+    assert.equal(test.store.source.getSnapshot().sessionToken, '');
+    assert.equal(test.revocations[0].token, 'Bearer late-token');
+  });
+  it('rejects active and queued room joins on dispose without opening another transport', async (context) => {
+    const test = fixture(context);
+    await test.controller.connectAndJoin({ roomId: 'old' });
+    const received = deferred<void>();
+    test.intercept((request) => {
+      if (request.type !== 'room.join' || request.data.room_id !== 'pending') return false;
+      received.resolve();
+      return true;
+    });
+    const active = test.controller.joinRoom('pending');
+    const activeRejected = assert.rejects(active, /controllerJoinClosed|controllerJoinSuperseded/);
+    await received.promise;
+    const queued = test.controller.joinRoom('replacement');
+    const queuedRejected = assert.rejects(queued, /controllerJoinSuperseded/);
+    test.controller.dispose();
+    await activeRejected;
+    await queuedRejected;
+    assert.equal(test.sockets.length, 2);
+    assert.equal(test.controller.state.getSnapshot().currentRoomId, '');
+    assert.equal(test.media.metadata, null);
+  });
+});

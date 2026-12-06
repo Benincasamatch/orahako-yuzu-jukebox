@@ -1,28 +1,31 @@
 # Orahako × Yuzu Jukebox (`community.yuzu-jukebox`)
 
-面向 [Orahako（酸橙盒）](https://github.com/Youwenqwq/orahako) 的 [Yuzu Jukebox](https://github.com/Youwenqwq/yuzu-jukebox) 插件（方案 B：实时展示 + 点歌遥控 + 同步听歌）。
+面向 [Orahako（酸橙盒）](https://github.com/Youwenqwq/orahako) 的 [Yuzu Jukebox](https://github.com/Youwenqwq/yuzu-jukebox) 插件（`kind: "feature"`，`providerIndependent: true`，要求 Orahako `>= 0.15.0`），无需教务登录即可独立运行。
 
-## 功能特性
+## 核心功能
 
-- **实时播放展示**：房间曲目封面、歌名/歌手、点歌人、基于时钟同步（`ClockSync`）的本地平滑进度推算与双语 LRC 歌词高亮。
-- **协同点歌与遥控**：浏览各音乐 Provider 搜索点歌、查看/删除队列、按服务端 `capabilities` 动态展示暂停/切歌/清空队列/电台控制。
-- **同步听歌与全局浮条**：内建 `AudioRenderer` + `DriftCorrector`（`>150ms` 自动纠偏），支持在 `shell.overlay` 全局迷你播放条中随时暂停/恢复本机收听或跳转回房间。
-- **总览与设置集成**：提供 `overview` 首页总览只读卡片与 `settings` 独立配置页（可选 `overview`，无教务登录也可独立运行）。
+- **同步听歌与校时**：`ClockSync`（5 轮 `ping`/`pong` 校准）+ `AudioRenderer` + `DriftCorrector`（`>150ms` 自动纠偏），支持进房自动出声、本地暂停/静音/音量调节、自动播放拦截恢复及 `MediaSession` 同步。
+- **实时展示与全屏播放器**：房间封面、进度、点歌人与双语 LRC 歌词（自动居中、手动浏览暂停跟随 5 秒、控制者可点击跳转），支持 Dialog 全屏视口播放器。
+- **点歌、曲库与电台**：多音源分类搜歌与钻取、7 天热门与个人历史、歌单管理/导入/整单点歌、队列排序，以及按服务端 `capabilities` 渲染的播控与电台模式。
+- **宿主集成与管理后台**：主页面、移动浮条/桌面侧栏播放器、首页卡片、主题联动及原生电池优化入口。普通用户支持 OIDC 设备码登录；后台支持房间策略、音源凭据/扫码、缓存驱逐、播放器命令/遥测、集成和外部账号绑定码。
+- **安全存储与边界**：预置 `jukebox.yuna.welain.com`，支持自定义服务器；已确认的会话及房间密码存放在宿主 `secure` 存储。非敏感草稿节流保存，临时管理员/房间/音源凭据不写入草稿；退出会吊销会话。原生后台音频、沉浸式系统栏及安全存储失败通知仍需宿主支持。
 
-## 开发与打包
+## 开发与架构要点
 
-要求：Node.js 24+
+- **核心目录**：`src/index.tsx`（插件注册）、`src/controller.ts`（状态聚合）、`src/protocol/`（`/ws/v1` 状态机、`ClockSync`、`QueueReplica`）、`src/player/`（音频渲染、`DriftCorrector`、LRC 解析）、`src/api/`（`ctx.http.send` 代理 REST 请求以绕过 Web 端 CORS）、`src/pages/` & `src/admin.tsx`（UI 页面）。
+- **兼容约束**：单测基于 Node 24 原生 `--experimental-strip-types` 运行，源码避免使用 TS 参数属性语法；若 Web 端需连接自建域名，需在 `manifest.json` 的 `hosts` 中声明。
+
+## 构建与打包
+
+环境要求：**Node.js >= 24**
 
 ```bash
 npm install
 npm run check
 ```
 
-`npm run check` 会依次执行：
-1. `npm run typecheck`（`tsc --noEmit`）
-2. `npm run test`（`node --test --experimental-strip-types tests/*.test.ts`）
-3. `npm run pack`（`orahako pack . artifacts/community.yuzu-jukebox-0.1.0.zip`）
+- `npm run typecheck`：`tsc --noEmit`
+- `npm run test`：`node --test --experimental-strip-types tests/*.test.ts`
+- `npm run pack`：`orahako pack . artifacts/community.yuzu-jukebox-1.0.0.zip`（可在 Orahako「我的 → 插件 → 安装 ZIP」直接侧载）
 
-打包产物位于 `artifacts/community.yuzu-jukebox-0.1.0.zip`，可在 Orahako App 的「我的 → 插件 → 安装 ZIP」中直接侧载。
-
-详见 [详细实施方案](docs/IMPLEMENTATION_PLAN.md)。
+架构及宿主边界见 [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md)。

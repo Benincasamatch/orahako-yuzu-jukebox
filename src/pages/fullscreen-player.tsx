@@ -1,6 +1,6 @@
 import { Button, Dialog, DialogContent, DialogDescription, DialogTitle, Slider } from '@orahako/ui-primitives';
 import { Disc3, ListMusic, Pause, Play, SkipForward, Volume2, VolumeX, X } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import { formatDurationMs } from '../config';
 import type { YuzuControllerActions, YuzuControllerState } from '../controller';
@@ -21,8 +21,11 @@ interface FullscreenPlayerProps {
 
 export function YuzuFullscreenPlayer({ open, onOpenChange, state, controller: ctrl, coverSrc, positionMs, volume, muted, t }: FullscreenPlayerProps) {
   const [showLyrics, setShowLyrics] = useState(true);
+  const [seekDraft, setSeekDraft] = useState<number | null>(null);
   const track = state.playback?.current;
   const durationMs = track?.duration_ms ?? 0;
+  useEffect(() => { setSeekDraft(null); }, [open, state.currentRoomId, track?.entry_id]);
+  const displayedPosition = Math.max(0, Math.min(seekDraft ?? positionMs, durationMs));
   const control = Boolean(state.capabilities.controller);
   const perform = (operation: Promise<void>) => { void operation.catch((error) => toast.error(error instanceof Error ? error.message : String(error))); };
   const seek = (position: number) => perform(ctrl.seekRoom(position));
@@ -54,8 +57,8 @@ export function YuzuFullscreenPlayer({ open, onOpenChange, state, controller: ct
         </div>
         <footer className="flex shrink-0 flex-col gap-3">
           {showLyrics && <div className="min-w-0 text-center md:hidden"><p className="truncate font-semibold">{track?.title ?? t('widgetEmptyTrack')}</p><p className="truncate text-sm text-muted-foreground">{track?.artist ?? ''}</p></div>}
-          <Slider value={[Math.max(0, Math.min(positionMs, durationMs))]} max={Math.max(durationMs, 1)} step={1000} disabled={!control || !track || durationMs <= 0} onValueCommit={(values) => { if (values[0] !== undefined) seek(values[0]); }} />
-          <div className="flex justify-between text-xs tabular-nums text-muted-foreground"><span>{formatDurationMs(positionMs)}</span><span>{formatDurationMs(durationMs)}</span></div>
+          <Slider value={[displayedPosition]} max={Math.max(durationMs, 1)} step={1000} disabled={!control || !track || durationMs <= 0} aria-label={t('playbackPosition')} onValueChange={(values) => { if (values[0] !== undefined) setSeekDraft(values[0]); }} onValueCommit={(values) => { setSeekDraft(null); if (values[0] !== undefined) seek(values[0]); }} onPointerCancel={() => setSeekDraft(null)} onBlur={() => setSeekDraft(null)} />
+          <div className="flex justify-between text-xs tabular-nums text-muted-foreground"><span>{formatDurationMs(displayedPosition)}</span><span>{formatDurationMs(durationMs)}</span></div>
           <div className="flex flex-wrap items-center justify-center gap-2">
             <Button variant="secondary" aria-label={state.personalPaused ? t('personalResume') : t('personalPause')} disabled={!state.currentRoomId} onClick={() => ctrl.togglePersonalPause()}>{state.personalPaused ? <Play /> : <Pause />}<span>{state.personalPaused ? t('personalResume') : t('personalPause')}</span></Button>
             {control && track && <>

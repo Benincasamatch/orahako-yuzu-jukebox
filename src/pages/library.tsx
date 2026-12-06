@@ -65,7 +65,9 @@ export function YuzuLibraryTab({ t, state, ctrl, hydrated, formDrafts, onFormDra
   const [drill, setDrill] = useState<SearchEntity | null>(null);
   const [likedRefs, setLikedRefs] = useState<ReadonlySet<string>>(new Set());
   const canManage = Boolean(state.identity?.roles.includes('media_admin'));
-  const canEditMeta = Boolean(detail && state.identity && (canManage || detail.playlist.created_by === state.identity.id));
+  const canCreate = Boolean(state.identity && state.identity.kind !== 'guest');
+  const canManagePlaylist = (playlist: PlaylistInfo) => Boolean(state.identity && (canManage || playlist.created_by === state.identity.id));
+  const canEditMeta = Boolean(detail && canManagePlaylist(detail.playlist));
   const providerDraft = draft('search:provider');
   const provider = state.providers.some((item) => item.id === providerDraft) ? providerDraft : state.providers[0]?.id ?? '';
   const providerInfo = state.providers.find((item) => item.id === provider);
@@ -292,11 +294,6 @@ export function YuzuLibraryTab({ t, state, ctrl, hydrated, formDrafts, onFormDra
       for (let offset = 0; offset < refs.length; offset += 100) await ctrl.addTracks(refs.slice(offset, offset + 100));
     }, t('libQueuedCount', { count: drillTracks.length }));
   };
-  const startRadio = (source: string) => {
-    if (!requireRoom()) return;
-    if (!state.capabilities.radio) { toast.error(t('libNeedRadioControl')); return; }
-    void perform(() => ctrl.startRadio(source), t('libRadioStarted'));
-  };
   const showSimilar = (track: SearchTrackItem) => {
     const prefix = `${provider}:`;
     if (!track.track_ref.startsWith(prefix)) return;
@@ -373,11 +370,13 @@ export function YuzuLibraryTab({ t, state, ctrl, hydrated, formDrafts, onFormDra
           <div className="flex flex-wrap gap-2">
             <Button size="sm" disabled={detail.playlist.track_count === 0} onClick={() => queueAll(false)}><Plus className="mr-1 h-4 w-4" />{t('libQueueAll')}</Button>
             <Button variant="outline" size="sm" disabled={detail.playlist.track_count === 0} onClick={() => queueAll(true)}><Shuffle className="mr-1 h-4 w-4" />{t('libShuffle')}</Button>
+            <YuzuRadioPlayButton source={`playlist:${detail.playlist.id}`} state={state} ctrl={ctrl} t={t} disabled={detail.playlist.track_count === 0} />
             {canEditMeta && <Button variant="outline" size="sm" onClick={() => setModal('edit')}><Pencil className="mr-1 h-4 w-4" />{t('libEditPlaylist')}</Button>}
-            {canManage && detail.playlist.bound_provider && <><Button variant="outline" size="sm" onClick={() => void perform(async () => { await ctrl.syncPlaylist(detail.playlist.id); await refreshDetail(detail.playlist.id); await loadPlaylists(); }, t('libSynced'))}><RefreshCw className="mr-1 h-4 w-4" />{t('libSync')}</Button><Button variant="outline" size="sm" onClick={() => void perform(async () => { await ctrl.detachPlaylist(detail.playlist.id); await refreshDetail(detail.playlist.id); await loadPlaylists(); }, t('libDetached'))}>{t('libDetach')}</Button></>}
-            {canManage && <Button variant="destructive" size="sm" onClick={() => setConfirmDelete(detail.playlist)}><Trash2 className="mr-1 h-4 w-4" />{t('libDelete')}</Button>}
+            {canManage && detail.playlist.bound_provider && <Button variant="outline" size="sm" onClick={() => void perform(async () => { await ctrl.syncPlaylist(detail.playlist.id); await refreshDetail(detail.playlist.id); await loadPlaylists(); }, t('libSynced'))}><RefreshCw className="mr-1 h-4 w-4" />{t('libSync')}</Button>}
+            {canEditMeta && detail.playlist.bound_provider && <Button variant="outline" size="sm" onClick={() => void perform(async () => { await ctrl.detachPlaylist(detail.playlist.id); await refreshDetail(detail.playlist.id); await loadPlaylists(); }, t('libDetached'))}>{t('libDetach')}</Button>}
+            {canEditMeta && <Button variant="destructive" size="sm" onClick={() => setConfirmDelete(detail.playlist)}><Trash2 className="mr-1 h-4 w-4" />{t('libDelete')}</Button>}
           </div>
-          {canManage && !detail.playlist.bound_provider && <div className="flex min-w-0 flex-col gap-2 rounded-xl bg-muted/40 p-3 sm:flex-row sm:items-center">
+          {canEditMeta && !detail.playlist.bound_provider && <div className="flex min-w-0 flex-col gap-2 rounded-xl bg-muted/40 p-3 sm:flex-row sm:items-center">
             <label className="flex min-w-0 flex-1 flex-col gap-1 text-sm text-muted-foreground">{t('libUploadCover')}
               <Input type="file" accept="image/jpeg,image/png,image/webp" className="min-w-0 max-w-full" onChange={(event) => {
                 const file = event.target.files?.[0];
@@ -393,15 +392,15 @@ export function YuzuLibraryTab({ t, state, ctrl, hydrated, formDrafts, onFormDra
             <GroupedList inset="edge" className="min-w-0 border-0 shadow-none ring-0">
               {detail.items.map((item, index) => (
                 <div key={`${item.ord}:${item.track_ref}`} className="flex min-w-0 flex-col gap-2 px-3 py-3 sm:flex-row sm:items-center">
-                  <div className="min-w-0 flex-1"><p className="break-words text-[15px] font-medium text-foreground">{item.ord + 1}. {item.title}</p><p className="break-words text-[13px] text-muted-foreground">{item.artist} · {formatDurationMs(item.duration_ms)}</p></div>
+                  <div className="min-w-0 flex-1"><p className="break-words text-[15px] font-medium text-foreground">{item.ord}. {item.title}</p><p className="break-words text-[13px] text-muted-foreground">{item.artist} · {formatDurationMs(item.duration_ms)}</p></div>
                   <div className="flex shrink-0 flex-wrap justify-end gap-1">
-                    {canManage && !detail.playlist.bound_provider && <>
+                    {canEditMeta && !detail.playlist.bound_provider && <>
                       <Button variant="ghost" size="icon" aria-label={t('libMoveUp')} title={t('libMoveUp')} disabled={index === 0} onClick={() => void perform(async () => { await ctrl.movePlaylistItem(detail.playlist.id, item.ord, detail.items[index - 1].ord); await refreshDetail(detail.playlist.id); })}><ChevronUp className="h-4 w-4" /></Button>
                       <Button variant="ghost" size="icon" aria-label={t('libMoveDown')} title={t('libMoveDown')} disabled={index === detail.items.length - 1} onClick={() => void perform(async () => { await ctrl.movePlaylistItem(detail.playlist.id, item.ord, detail.items[index + 1].ord); await refreshDetail(detail.playlist.id); })}><ChevronDown className="h-4 w-4" /></Button>
                     </>}
                     <Button variant="ghost" size="icon" aria-label={t('libQueueTrack')} title={t('libQueueTrack')} onClick={() => queueTrack(item)}><Plus className="h-4 w-4" /></Button>
                     <Button variant="ghost" size="icon" aria-label={t('libSaveToPlaylist')} title={t('libSaveToPlaylist')} onClick={() => setPickerTrack(item)}><BookOpen className="h-4 w-4" /></Button>
-                    {canManage && !detail.playlist.bound_provider && <Button variant="ghost" size="icon" aria-label={t('libRemoveTrack')} title={t('libRemoveTrack')} onClick={() => void perform(async () => { await ctrl.removePlaylistItem(detail.playlist.id, item.ord); await refreshDetail(detail.playlist.id); await loadPlaylists(); }, t('libRemoved'))}><Trash2 className="h-4 w-4" /></Button>}
+                    {canEditMeta && !detail.playlist.bound_provider && <Button variant="ghost" size="icon" aria-label={t('libRemoveTrack')} title={t('libRemoveTrack')} onClick={() => void perform(async () => { await ctrl.removePlaylistItem(detail.playlist.id, item.ord); await refreshDetail(detail.playlist.id); await loadPlaylists(); }, t('libRemoved'))}><Trash2 className="h-4 w-4" /></Button>}
                   </div>
                 </div>
               ))}
@@ -417,7 +416,8 @@ export function YuzuLibraryTab({ t, state, ctrl, hydrated, formDrafts, onFormDra
           <SwipeableTabsPanels values={LIBRARY_MODES} value={mode} onValueChange={setMode} disabled={!hydrated || busy} className="min-w-0">
             <TabsContent value="playlists" className="flex min-w-0 flex-col gap-3">
               <div className="flex flex-wrap items-center gap-2">
-                {canManage && <><Button size="sm" onClick={() => setModal('create')}><Plus className="mr-1 h-4 w-4" />{t('libCreatePlaylist')}</Button><Button variant="outline" size="sm" onClick={() => openImport()}><Download className="mr-1 h-4 w-4" />{t('libImportPlaylist')}</Button></>}
+                {canCreate && <Button size="sm" onClick={() => setModal('create')}><Plus className="mr-1 h-4 w-4" />{t('libCreatePlaylist')}</Button>}
+                {canManage && <Button variant="outline" size="sm" onClick={() => openImport()}><Download className="mr-1 h-4 w-4" />{t('libImportPlaylist')}</Button>}
                 <Button variant="ghost" size="sm" onClick={() => void loadMode('playlists')} aria-label={t('libRefresh')}><RefreshCw className="h-4 w-4" /></Button>
               </div>
               {loading ? <Spinner className="mx-auto my-6 h-5 w-5" /> : playlists.length === 0 ? empty(t('libNoPlaylists'), t('libNoPlaylistsHint')) : (
@@ -436,9 +436,9 @@ export function YuzuLibraryTab({ t, state, ctrl, hydrated, formDrafts, onFormDra
                 </div>
                 <div className="flex min-w-0 gap-2"><Input className="min-w-0 flex-1" value={query} aria-label={t('libSearchMusic')} placeholder={t('libSearchMusic')} onChange={(event) => setDraft('search:query', event.target.value)} /><Button type="submit" className="shrink-0" disabled={!provider || !query.trim() || searching} aria-label={t('libSearchMusic')}>{searching ? <Spinner className="h-4 w-4" /> : <Search className="h-4 w-4" />}</Button></div>
               </form>
-              {drill && <div className="flex min-w-0 flex-wrap items-center gap-2"><Button variant="ghost" size="sm" onClick={() => { searchVersion.current += 1; setSearching(false); setDrill(null); setArtistInfo(null); setSimilar([]); }}><ArrowLeft className="mr-1 h-4 w-4" />{t('libBackToSearch')}</Button><h3 className="min-w-0 break-words font-semibold">{drill.name}</h3>{drillTracks.length > 0 && <Button size="sm" disabled={busy} onClick={queueLoadedTracks}>{t('libQueueLoaded')}</Button>}{drill.type === 'playlist' && entitySource(drill) && <Button variant="outline" size="sm" onClick={() => startRadio(entitySource(drill))}>{t('libPlayRadio')}</Button>}{canManage && drill.type === 'playlist' && <Button variant="outline" size="sm" onClick={() => openImport(drill)}>{t('libImportPlaylist')}</Button>}</div>}
+              {drill && <div className="flex min-w-0 flex-wrap items-center gap-2"><Button variant="ghost" size="sm" onClick={() => { searchVersion.current += 1; setSearching(false); setDrill(null); setArtistInfo(null); setSimilar([]); }}><ArrowLeft className="mr-1 h-4 w-4" />{t('libBackToSearch')}</Button><h3 className="min-w-0 break-words font-semibold">{drill.name}</h3>{drillTracks.length > 0 && <Button size="sm" disabled={busy} onClick={queueLoadedTracks}>{t('libQueueLoaded')}</Button>}{drill.type === 'playlist' && entitySource(drill) && <YuzuRadioPlayButton source={entitySource(drill)} state={state} ctrl={ctrl} t={t} />}{canManage && drill.type === 'playlist' && <Button variant="outline" size="sm" onClick={() => openImport(drill)}>{t('libImportPlaylist')}</Button>}</div>}
               {artistInfo && <section className="rounded-xl bg-muted/40 p-3"><h3 className="break-words font-semibold text-foreground">{artistInfo.name}</h3>{artistInfo.bio && <p className="mt-1 whitespace-pre-wrap break-words text-sm text-muted-foreground">{artistInfo.bio}</p>}</section>}
-              {!drill && entities.length > 0 && <GroupedList inset="edge" className="min-w-0 border-0 shadow-none ring-0">{entities.map((entity, index) => <div key={`${entity.type}:${entity.entity_id ?? index}`} className="flex min-w-0 flex-col gap-2 px-3 py-3 sm:flex-row sm:items-center"><button type="button" className="min-w-0 flex-1 text-left" disabled={!entity.entity_id || (entity.type === 'playlist' && !remoteSource && !canManage)} onClick={() => void drillEntity(entity)}><p className="break-words font-medium text-foreground">{entity.name}</p><p className="break-words text-[13px] text-muted-foreground">{t(CATEGORY_KEYS[entity.type])} · {entity.detail}</p></button>{entity.type === 'playlist' && <div className="flex shrink-0 flex-wrap justify-end gap-2">{remoteSource && <Button variant="ghost" size="sm" onClick={() => startRadio(entitySource(entity))}><Radio className="mr-1 h-4 w-4" />{t('libPlayRadio')}</Button>}{canManage && <Button variant="outline" size="sm" onClick={() => openImport(entity)}>{t('libImportPlaylist')}</Button>}</div>}</div>)}</GroupedList>}
+              {!drill && entities.length > 0 && <GroupedList inset="edge" className="min-w-0 border-0 shadow-none ring-0">{entities.map((entity, index) => <div key={`${entity.type}:${entity.entity_id ?? index}`} className="flex min-w-0 flex-col gap-2 px-3 py-3 sm:flex-row sm:items-center"><button type="button" className="min-w-0 flex-1 text-left" disabled={!entity.entity_id || (entity.type === 'playlist' && !remoteSource && !canManage)} onClick={() => void drillEntity(entity)}><p className="break-words font-medium text-foreground">{entity.name}</p><p className="break-words text-[13px] text-muted-foreground">{t(CATEGORY_KEYS[entity.type])} · {entity.detail}</p></button>{entity.type === 'playlist' && <div className="flex shrink-0 flex-wrap justify-end gap-2">{remoteSource && <YuzuRadioPlayButton source={entitySource(entity)} state={state} ctrl={ctrl} t={t} />}{canManage && <Button variant="outline" size="sm" onClick={() => openImport(entity)}>{t('libImportPlaylist')}</Button>}</div>}</div>)}</GroupedList>}
               {searching && <Spinner className="mx-auto my-3 h-5 w-5" />}
               {supportsArtistAlbums && drill && <Tabs value={drillView} onValueChange={(value) => setDrillView(value as 'tracks' | 'albums')} swipeable={false} haptics={false} className="min-h-0 min-w-0">
                 <TabsList className="grid w-full min-w-0 grid-cols-2 gap-1">
@@ -460,7 +460,7 @@ export function YuzuLibraryTab({ t, state, ctrl, hydrated, formDrafts, onFormDra
               {!drill && <div className="flex min-w-0 flex-wrap gap-2">{supported.filter((next) => searchPages[next]?.more).map((next) => <Button key={next} variant="outline" size="sm" disabled={searching} onClick={() => void loadMoreSearch(next)}>{t('libLoadMoreCategory', { category: t(CATEGORY_KEYS[next]) })}</Button>)}</div>}
               {similar.length > 0 && <section className="flex min-w-0 flex-col gap-2"><h3 className="text-sm font-medium text-muted-foreground">{t('libSimilar')}</h3>{renderTracks(similar)}</section>}
               {searched && !searching && visibleTracks.length === 0 && (drill || entities.length === 0) && (!supportsArtistAlbums || drillView === 'tracks') && empty(t('libNoSearchResults'))}
-              {!searched && <section className="flex min-w-0 flex-col gap-2"><h3 className="text-sm font-medium text-muted-foreground">{t('libRadioCharts')}</h3><GroupedList inset="edge" className="min-w-0 border-0 shadow-none ring-0">{state.radioCatalog.map((source) => <GroupedListItem key={source.source} title={source.name} icon={<Radio className="h-4 w-4" />} onClick={() => startRadio(source.source)} />)}</GroupedList></section>}
+              {!searched && <section className="flex min-w-0 flex-col gap-2"><h3 className="text-sm font-medium text-muted-foreground">{t('libRadioCharts')}</h3><GroupedList inset="edge" className="min-w-0 border-0 shadow-none ring-0">{state.radioCatalog.map((source) => <div key={source.source} className="flex min-w-0 flex-wrap items-center justify-between gap-2 px-3 py-3"><span className="min-w-0 break-words font-medium">{source.name}</span><YuzuRadioPlayButton source={source.source} state={state} ctrl={ctrl} t={t} /></div>)}</GroupedList></section>}
             </TabsContent>
           </SwipeableTabsPanels>
         </Tabs>
@@ -488,7 +488,7 @@ export function YuzuLibraryTab({ t, state, ctrl, hydrated, formDrafts, onFormDra
         <ResponsiveModalContent className="flex max-h-[90dvh] min-w-0 flex-col overflow-hidden" closeLabel={t('cancel')}>
           <ResponsiveModalHeader><ResponsiveModalTitle>{t('libSaveToPlaylist')}</ResponsiveModalTitle></ResponsiveModalHeader>
           <ResponsiveModalBody className="min-w-0 overflow-y-auto"><fieldset disabled={!hydrated || busy} className="min-w-0">
-            {playlists.filter((playlist) => !playlist.bound_provider && canManage).length === 0 ? <p className="py-3 text-sm text-muted-foreground">{t('libNoWritablePlaylists')}</p> : <GroupedList inset="edge" className="border-0 bg-muted/40 shadow-none ring-0">{playlists.filter((playlist) => !playlist.bound_provider && canManage).map((playlist) => <GroupedListItem key={playlist.id} title={playlist.name} description={t('libTrackCount', { count: playlist.track_count })} onClick={() => saveToPlaylist(playlist)} />)}</GroupedList>}
+            {playlists.filter((playlist) => !playlist.bound_provider && canManagePlaylist(playlist)).length === 0 ? <p className="py-3 text-sm text-muted-foreground">{t('libNoWritablePlaylists')}</p> : <GroupedList inset="edge" className="border-0 bg-muted/40 shadow-none ring-0">{playlists.filter((playlist) => !playlist.bound_provider && canManagePlaylist(playlist)).map((playlist) => <GroupedListItem key={playlist.id} title={playlist.name} description={t('libTrackCount', { count: playlist.track_count })} onClick={() => saveToPlaylist(playlist)} />)}</GroupedList>}
             {accountPlaylists.length > 0 && <><h3 className="my-3 text-sm font-medium">{t('libAccountPlaylists')}</h3><GroupedList inset="edge" className="border-0 bg-muted/40 shadow-none ring-0">{accountPlaylists.map(({ provider: accountProvider, playlist }) => <GroupedListItem key={`${accountProvider}:${playlist.id}`} title={playlist.name} description={accountProvider} onClick={() => pickerTrack && void perform(async () => { const prefix = `${accountProvider}:`; await ctrl.addAccountPlaylistTrack(accountProvider, playlist.id, pickerTrack.track_ref.slice(prefix.length)); setPickerTrack(null); }, t('libSavedToPlaylist'))} />)}</GroupedList></>}
           </fieldset></ResponsiveModalBody>
           <ResponsiveModalFooter><Button variant="outline" onClick={() => setPickerTrack(null)}>{t('cancel')}</Button></ResponsiveModalFooter>
@@ -541,4 +541,60 @@ function ArtistAlbumList({ t, ctrl, provider, artistId, serverUrl, onDrill }: {
       {hasMore && <Button variant="outline" disabled={loading} onClick={() => void loadMore()}>{loading && <Spinner className="mr-2 h-4 w-4" />}{t('libLoadMore')}</Button>}
     </div>
   );
+}
+
+const RADIO_MODES = [
+  { key: 'radioModeSequential', shuffle: false, once: false },
+  { key: 'radioModeShuffle', shuffle: true, once: false },
+  { key: 'radioModeOnce', shuffle: false, once: true },
+] as const;
+
+export function YuzuRadioPlayButton({ source, state, ctrl, t, disabled = false }: {
+  source: string;
+  state: YuzuControllerState;
+  ctrl: YuzuControllerActions;
+  t: YuzuLibraryProps['t'];
+  disabled?: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const generation = useRef(0);
+  useEffect(() => {
+    generation.current += 1;
+    setOpen(false);
+    setBusy(false);
+    return () => { generation.current += 1; };
+  }, [state.serverUrl, state.currentRoomId, source]);
+  const chooseMode = () => {
+    if (!state.currentRoomId) { toast.error(t('libNeedRoom')); return; }
+    if (!state.capabilities.radio) { toast.error(t('libNeedRadioControl')); return; }
+    setOpen(true);
+  };
+  const play = async (options: { shuffle: boolean; once: boolean }) => {
+    if (busy) return;
+    const request = generation.current;
+    setBusy(true);
+    try {
+      await ctrl.startRadio(source, options);
+      if (request !== generation.current) return;
+      setOpen(false);
+      toast.success(t('libRadioStarted'));
+    } catch (error) {
+      if (request === generation.current) toast.error(errorText(error));
+    } finally {
+      if (request === generation.current) setBusy(false);
+    }
+  };
+  return <>
+    <Button variant="outline" size="sm" disabled={disabled || busy || !source} onClick={chooseMode}><Radio className="mr-1 h-4 w-4" />{t('libPlayRadio')}</Button>
+    <ResponsiveModal open={open} onOpenChange={(next) => { if (!busy) setOpen(next); }}>
+      <ResponsiveModalContent>
+        <ResponsiveModalHeader><ResponsiveModalTitle>{t('radioChooseMode')}</ResponsiveModalTitle></ResponsiveModalHeader>
+        <ResponsiveModalBody className="flex flex-col gap-2">
+          {RADIO_MODES.map(({ key, shuffle, once }) => <Button key={key} variant="outline" disabled={busy} onClick={() => void play({ shuffle, once })}>{busy ? <Spinner className="mr-2 h-4 w-4" /> : <Radio className="mr-2 h-4 w-4" />}{t(key)}</Button>)}
+        </ResponsiveModalBody>
+        <ResponsiveModalFooter><Button variant="outline" disabled={busy} onClick={() => setOpen(false)}>{t('cancel')}</Button></ResponsiveModalFooter>
+      </ResponsiveModalContent>
+    </ResponsiveModal>
+  </>;
 }

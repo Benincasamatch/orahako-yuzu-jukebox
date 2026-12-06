@@ -23,17 +23,17 @@ function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
   if (signal?.aborted) {
     return Promise.reject(new DOMException('Aborted', 'AbortError'));
   }
-  const { promise, resolve, reject } = Promise.withResolvers<void>();
-  const timer = setTimeout(() => {
-    signal?.removeEventListener('abort', onAbort);
-    resolve();
-  }, ms);
-  const onAbort = () => {
-    clearTimeout(timer);
-    reject(new DOMException('Aborted', 'AbortError'));
-  };
-  signal?.addEventListener('abort', onAbort, { once: true });
-  return promise;
+  return new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new DOMException('Aborted', 'AbortError'));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
 }
 
 export async function discoverOidcEndpoints(
@@ -114,7 +114,9 @@ export async function pollOidcDeviceToken(
   let intervalMs = Math.max(1, auth.interval) * 1000;
 
   while (true) {
+    opts.signal?.throwIfAborted();
     await sleepFn(intervalMs, opts.signal);
+    opts.signal?.throwIfAborted();
     if (Date.now() > deadline) {
       throw new YuzuError('unauthorized', 'Device authorization expired');
     }
@@ -137,6 +139,7 @@ export async function pollOidcDeviceToken(
       error_description?: string;
     };
 
+    opts.signal?.throwIfAborted();
     if (res.ok && typeof payload.id_token === 'string' && payload.id_token) {
       return payload.access_token
         ? { idToken: payload.id_token, accessToken: payload.access_token }

@@ -1,11 +1,11 @@
-import { resolveHttpUrl } from '../config';
+import { resolveHttpUrl } from '../config.ts';
 import type { ClockSync } from '../protocol/clock';
 import type { Playback } from '../protocol/types';
 import {
   DriftCorrector,
   shouldBePositionMs,
   type PlayerIntent,
-} from './drift';
+} from './drift.ts';
 
 const LEAD_START_TOLERANCE_MS = 150;
 
@@ -19,19 +19,30 @@ export class AudioRenderer {
   private mediaFailed = false;
   private personalPaused = false;
   private readonly onError: () => void;
+  private readonly audio: HTMLAudioElement;
+  private readonly clock: ClockSync;
+  private readonly corrector: DriftCorrector;
+  private readonly onAutoplayBlocked?: () => void;
+  private readonly onPlaybackError?: (code: 'audio_load_failed') => void;
+  private disposed = false;
 
   constructor(
-    private readonly audio: HTMLAudioElement,
-    private readonly clock: ClockSync,
+    audio: HTMLAudioElement,
+    clock: ClockSync,
     httpBase: string,
-    private readonly corrector = new DriftCorrector(),
-    private readonly onAutoplayBlocked?: () => void,
-    private readonly onPlaybackError?: (message: string) => void,
+    corrector = new DriftCorrector(),
+    onAutoplayBlocked?: () => void,
+    onPlaybackError?: (code: 'audio_load_failed') => void,
   ) {
+    this.audio = audio;
+    this.clock = clock;
+    this.corrector = corrector;
+    this.onAutoplayBlocked = onAutoplayBlocked;
+    this.onPlaybackError = onPlaybackError;
     this.httpBase = httpBase;
     this.onError = () => {
       this.mediaFailed = true;
-      this.onPlaybackError?.('音频加载或解码失败');
+      this.onPlaybackError?.('audio_load_failed');
     };
     this.audio.addEventListener('error', this.onError);
     this.audio.preload = 'auto';
@@ -76,7 +87,6 @@ export class AudioRenderer {
     this.playback = playback;
 
     if (current === null) {
-      this.personalPaused = false;
       this.cancelPendingReadyHandler();
       this.loadedTrackRef = null;
       this.loadedStreamUrl = null;
@@ -121,6 +131,7 @@ export class AudioRenderer {
             if (
               latest?.current?.track_ref !== expectedTrackRef
               || !latest.playing
+              || this.personalPaused
             ) {
               return;
             }
@@ -160,7 +171,7 @@ export class AudioRenderer {
     if (streamUrl !== null && playback.playing && !this.personalPaused) {
       if (mediaChanged || this.audio.paused) {
         void this.audio.play().catch(() => {
-          this.onAutoplayBlocked?.();
+          if (!this.disposed && !this.personalPaused) this.onAutoplayBlocked?.();
         });
       }
     } else if (mediaChanged || !this.audio.paused) {
@@ -248,11 +259,12 @@ export class AudioRenderer {
     }
 
     void this.audio.play().catch(() => {
-      this.onAutoplayBlocked?.();
+      if (!this.disposed && !this.personalPaused) this.onAutoplayBlocked?.();
     });
   }
 
   dispose(): void {
+    this.disposed = true;
     this.cancelStartTimer();
     this.cancelPendingReadyHandler();
     this.audio.removeEventListener('error', this.onError);
@@ -268,7 +280,7 @@ export class AudioRenderer {
     this.startTimer = null;
     const playback = this.playback;
     const current = playback?.current;
-    if (!playback || !current || current.track_ref !== expectedTrackRef || !playback.playing) {
+    if (this.disposed || this.personalPaused || !playback || !current || current.track_ref !== expectedTrackRef || !playback.playing) {
       return;
     }
 
@@ -278,7 +290,7 @@ export class AudioRenderer {
     }
 
     void this.audio.play().catch(() => {
-      this.onAutoplayBlocked?.();
+      if (!this.disposed && !this.personalPaused) this.onAutoplayBlocked?.();
     });
   }
 

@@ -1,6 +1,6 @@
-import { ClockSync } from './clock';
+import { ClockSync } from './clock.ts';
 import type { AuthOk, Envelope } from './types';
-import { YuzuError } from './types';
+import { YuzuError } from './types.ts';
 
 export type ConnStatus = 'idle' | 'connecting' | 'online' | 'reconnecting' | 'offline';
 
@@ -373,11 +373,7 @@ export class YuzuClient {
         if (this.intentionallyClosed || this.transport !== transport || !this.transportOpen) {
           break;
         }
-        try {
-          await callback();
-        } catch {
-          // Continue notifying remaining session-reset handlers.
-        }
+        await callback();
       }
     } catch {
       failed = true;

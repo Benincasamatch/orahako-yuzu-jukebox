@@ -6,6 +6,8 @@ export interface OverviewWidgetSpec<Dict = unknown, I = unknown> {
   readonly id: string;
   readonly title?: string;
   readonly titleKey?: string;
+  readonly icon: ComponentType<{ className?: string }>;
+  readonly defaultVisible: boolean;
   readonly region: 'summary' | 'content';
   readonly order?: number;
   readonly dictionary?: Dict;
@@ -24,6 +26,7 @@ export interface OverviewService {
 declare module '@orahako/sdk' {
   interface SlotMap {
     'shell.overlay': { kind: 'list'; owner: Record<string, never> };
+    'shell.sidebar.footer': { kind: 'list'; owner: Record<string, never> };
   }
   interface OrahakoServiceMap {
     overview: OverviewService;

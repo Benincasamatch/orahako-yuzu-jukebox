@@ -46,14 +46,15 @@ for (const total of [450, null]) {
     globalThis.fetch = async (input) => {
       const url = new URL(String(input));
       assert.equal(url.searchParams.get('source'), 'ncm:playlist:large');
+      assert.equal(url.searchParams.get('limit'), '100');
       const offset = Number(url.searchParams.get('offset'));
       offsets.push(offset);
-      const count = Math.min(200, 450 - offset);
+      const count = Math.min(100, 450 - offset);
       return json({ tracks: Array.from({ length: count }, (_, index) => track(offset + index)), total });
     };
     const api = new YuzuLibraryApi(() => 'https://music.102.yuna.team', () => 'session');
     const tracks = await api.radioTracks('ncm:playlist:large');
-    assert.deepEqual(offsets, [0, 200, 400]);
+    assert.deepEqual(offsets, [0, 100, 200, 300, 400]);
     assert.equal(tracks.at(-1)?.track_ref, 'ncm:449');
     assert.equal(tracks.length, 450);
   });
@@ -65,6 +66,27 @@ test('empty radio page terminates even if stale total claims more', async () => 
   const api = new YuzuLibraryApi(() => 'https://music.102.yuna.team', () => 'session');
   assert.deepEqual(await api.radioTracks('empty'), []);
   assert.equal(calls, 1);
+});
+
+test('oversized explicit radio pages stay within the backend maximum', async () => {
+  globalThis.fetch = async (input) => {
+    const query = new URL(String(input)).searchParams;
+    assert.equal(query.get('offset'), '300');
+    assert.equal(query.get('limit'), '100');
+    return json({ tracks: [track(300)], total: 450 });
+  };
+  const api = new YuzuLibraryApi(() => 'https://music.102.yuna.team', () => 'session');
+  assert.equal((await api.radioTracks('large', { offset: 300, limit: 500 }))[0]?.track_ref, 'ncm:300');
+});
+
+test('playlist sync and detach return backend mutation results without a playlist wrapper', async () => {
+  globalThis.fetch = async (input) => {
+    const url = new URL(String(input));
+    return json(url.pathname.endsWith('/sync') ? { synced: 23 } : { detached: 'playlist-42' });
+  };
+  const api = new YuzuLibraryApi(() => 'https://music.102.yuna.team', () => 'session');
+  assert.deepEqual(await api.syncPlaylist('playlist-42'), { synced: 23 });
+  assert.deepEqual(await api.detachPlaylist('playlist-42'), { detached: 'playlist-42' });
 });
 
 test('playlist cover upload sends multipart file without forcing JSON content type', async () => {

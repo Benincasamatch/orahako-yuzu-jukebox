@@ -1,6 +1,8 @@
-import type { DerivedComponentProps, ObservableSource } from '@orahako/sdk';
+import type { DerivedComponentProps, ObservableSource, PluginAppearanceService } from '@orahako/sdk';
 import { Button, Input, ResponsiveSelect, SettingsSection, Slider, Switch } from '@orahako/ui-primitives';
 import { toast } from 'sonner';
+import { useSyncExternalStore } from 'react';
+import { useConnectionDrafts } from './use-connection-drafts';
 import { DEFAULT_SERVER_URLS, normalizeHttpBase } from './config';
 import type { YuzuControllerActions, YuzuControllerState } from './controller';
 import type { YuzuDictionary } from './i18n';
@@ -12,6 +14,9 @@ export interface YuzuSettingsInject {
     hydrated: ObservableSource<boolean>;
   };
   controller: YuzuControllerActions;
+  appearance?: PluginAppearanceService;
+  isNative: boolean;
+  requestBatteryOptimizationExemption: () => Promise<boolean>;
 }
 
 export type YuzuSettingsProps = DerivedComponentProps<
@@ -22,6 +27,9 @@ export type YuzuSettingsProps = DerivedComponentProps<
   YuzuSettingsInject
 >;
 
+const subscribeWithoutAppearance = () => () => {};
+const absentAppearanceSnapshot = () => undefined;
+
 export function YuzuSettingsCategory({
   t,
   useStore,
@@ -29,14 +37,17 @@ export function YuzuSettingsCategory({
   useState: useControllerState,
   useHydrated,
   controller: ctrl,
+  appearance,
+  isNative,
+  requestBatteryOptimizationExemption,
 }: YuzuSettingsProps) {
   const settings = useStore();
   const state = useControllerState();
 
   const hydrated = useHydrated();
-  const drafts = settings.formDrafts ?? {};
-  const serverUrl = drafts['connection.serverUrl'] ?? settings.serverUrl;
-  const nickname = drafts['connection.nickname'] ?? settings.nickname;
+  const { serverUrl, nickname, setServerUrl, setNickname, clear } = useConnectionDrafts(settings, storeActions, hydrated);
+  const theme = useSyncExternalStore(appearance?.subscribe ?? subscribeWithoutAppearance,
+    appearance?.getSnapshot ?? absentAppearanceSnapshot);
   const normalizedServerUrl = normalizeHttpBase(serverUrl);
   const serverPreset = serverUrl.trim() && DEFAULT_SERVER_URLS.includes(normalizedServerUrl) ? normalizedServerUrl : 'custom';
   const serverItems = [
@@ -53,6 +64,7 @@ export function YuzuSettingsCategory({
           ? state.currentRoomId || settings.lastRoomId || undefined
           : undefined,
       });
+      clear();
       toast.success(t('statusOnline'));
     } catch (error) {
       toast.error(error instanceof Error ? error.message : String(error));
@@ -68,7 +80,7 @@ export function YuzuSettingsCategory({
             <ResponsiveSelect
               id="yuzu-settings-server-preset"
               value={serverPreset}
-              onValueChange={(value) => storeActions.setFormDraft('connection.serverUrl', value === 'custom' ? '' : value)}
+              onValueChange={(value) => setServerUrl(value === 'custom' ? '' : value)}
               items={serverItems}
               title={t('serverUrl')}
               ariaLabel={t('serverUrl')}
@@ -79,7 +91,7 @@ export function YuzuSettingsCategory({
               id="yuzu-settings-server"
               type="url"
               value={serverUrl}
-              onChange={(e) => storeActions.setFormDraft('connection.serverUrl', e.target.value)}
+              onChange={(e) => setServerUrl(e.target.value)}
               autoCapitalize="none"
               spellCheck={false}
               className="min-w-0"
@@ -91,7 +103,7 @@ export function YuzuSettingsCategory({
             <Input
               id="yuzu-settings-nickname"
               value={nickname}
-              onChange={(e) => storeActions.setFormDraft('connection.nickname', e.target.value)}
+              onChange={(e) => setNickname(e.target.value)}
               className="min-w-0"
             />
           </div>
@@ -129,6 +141,20 @@ export function YuzuSettingsCategory({
               }}
             />
           </div>
+
+          {appearance && theme && (
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-sm">{t('hostDarkMode')}</span>
+              <Switch checked={theme.isDark} onCheckedChange={(checked) => appearance.setColorMode(checked ? 'dark' : 'light')} />
+            </div>
+          )}
+          {isNative && (
+            <Button variant="outline" onClick={() => {
+              void requestBatteryOptimizationExemption().then((opened) => {
+                if (!opened) toast.info(t('batteryOptimizationUnavailable'));
+              }).catch((error: unknown) => toast.error(error instanceof Error ? error.message : String(error)));
+            }}>{t('batteryOptimizationExemption')}</Button>
+          )}
 
           <div className="flex flex-wrap justify-end gap-2 pt-2">
             {state.connStatus === 'online' && (

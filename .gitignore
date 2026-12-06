@@ -6,3 +6,9 @@ artifacts/
 Thumbs.db
 coverage/
 *.log
+.device/
+.ref/
+.tmp/
+blobs/
+.mineru-service.lock
+/*.png

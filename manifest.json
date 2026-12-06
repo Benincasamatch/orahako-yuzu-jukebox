@@ -8,9 +8,9 @@
   "entry": "dist/index.js",
   "styles": ["dist/index.css"],
   "categories": ["entertainment"],
-  "hosts": ["jukebox.yuna.welain.com", "music.102.yuna.team"],
+  "hosts": ["jukebox.yuna.welain.com"],
   "inject": ["ui", "slots", "settings", "router", "i18n", "storage", "http"],
-  "optionalInject": ["overview"],
+  "optionalInject": ["overview", "native", "appearance", "haptics"],
   "requires": {
     "orahako.shell": "^1.0.0"
   },

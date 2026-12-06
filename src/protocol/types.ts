@@ -313,6 +313,26 @@ export interface ProviderInfo {
   capabilities?: ProviderCapabilities;
 }
 
+export interface CredentialResult {
+  provider: string;
+  status: 'ok';
+}
+
+export interface QrLoginStartResult {
+  key: string;
+  qr_content: string;
+}
+
+export interface QrLoginPollResult {
+  status: 'waiting' | 'scanned' | 'ok' | 'expired';
+  message: string;
+}
+
+export interface ExternalBindingCode {
+  code: string;
+  expires_at: number;
+}
+
 export interface SearchEntity {
   type: SearchCategory;
   track?: SearchTrackItem;
@@ -436,6 +456,12 @@ export interface PlayerInfo {
 export interface PlayerCredentialResult {
   player: PlayerInfo;
   key: string;
+}
+
+export type PlayerCommandOp = 'set_volume' | 'set_mute';
+
+export interface PlayerCommandResult {
+  ok: true;
 }
 
 export interface RoomPlayerInfo {

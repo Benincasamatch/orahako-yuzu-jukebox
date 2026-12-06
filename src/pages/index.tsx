@@ -32,16 +32,20 @@ import {
   Headphones,
   Heart,
   ChevronDown,
+  ArrowRightLeft,
+  Copy,
+  ExternalLink,
+  LogIn,
+  RefreshCw,
+  Shield,
   ChevronUp,
   ListMusic,
   Maximize2,
   Pause,
   Play,
   Plus,
-  Radio,
   LockKeyhole,
   Search,
-  Settings2,
   SkipForward,
   Trash2,
   Users,
@@ -50,15 +54,20 @@ import {
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
-import { YuzuLibraryTab } from './library';
+import { YuzuLibraryTab, YuzuRadioPlayButton } from './library';
 import { LyricsPanel } from './lyrics-panel';
 import { YuzuFullscreenPlayer } from './fullscreen-player';
 import { activeLineIndex } from '../player/lyrics';
 import { DEFAULT_SERVER_URLS, formatDurationMs, normalizeHttpBase, resolveHttpUrl, roomCredentialKey } from '../config';
 import type { YuzuControllerActions, YuzuControllerState } from '../controller';
+import { useConnectionDrafts } from '../use-connection-drafts';
 import type { YuzuDictionary } from '../i18n';
 import type {
   Listener,
+  HistoryEntry,
+  OidcConfig,
+  OidcDeviceAuthorization,
+  StatsEntry,
   QueueEntry,
   RadioCatalogItem,
   RoomSummary,
@@ -97,71 +106,21 @@ export function YuzuJukeboxPage({
   const state = useControllerState();
   const hydrated = useHydrated();
   const formDrafts = settings.formDrafts ?? {};
-  const draftServerUrl = formDrafts['connection.serverUrl'] ?? settings.serverUrl;
-  const draftNickname = formDrafts['connection.nickname'] ?? settings.nickname;
+  const connectionDrafts = useConnectionDrafts(settings, storeActions, hydrated);
+  const draftServerUrl = connectionDrafts.serverUrl;
+  const draftNickname = connectionDrafts.nickname;
+  const setDraftServerUrl = connectionDrafts.setServerUrl;
+  const setDraftNickname = connectionDrafts.setNickname;
   const selectedRoomId = state.currentRoomId || settings.lastRoomId;
-  const passwordDraftKey = `connection.password.${roomCredentialKey(draftServerUrl, selectedRoomId)}`;
-  const draftPassword = formDrafts[passwordDraftKey] ?? ctrl.getRoomPassword(selectedRoomId, draftServerUrl);
-  const setDraftServerUrl = (value: string) => storeActions.setFormDraft('connection.serverUrl', value);
-  const setDraftNickname = (value: string) => storeActions.setFormDraft('connection.nickname', value);
-  const setDraftPassword = (value: string) => storeActions.setFormDraft(passwordDraftKey, value);
+  const passwordDraftKey = roomCredentialKey(draftServerUrl, selectedRoomId);
+  const [passwordDraft, setPasswordDraft] = useState<{ key: string; value: string } | null>(null);
+  const draftPassword = passwordDraft?.key === passwordDraftKey ? passwordDraft.value : ctrl.getRoomPassword(selectedRoomId, draftServerUrl);
+  const setDraftPassword = (value: string) => setPasswordDraft({ key: passwordDraftKey, value });
 
-  useEffect(() => {
-    const session = typeof navigator === 'undefined' ? null : navigator.mediaSession;
-    if (!session) return;
-    const track = state.playback?.current;
-    if (track) {
-      session.metadata = new MediaMetadata({
-        title: track.title,
-        artist: track.artist,
-        album: track.album ?? '',
-        artwork: track.cover_url ? [{ src: track.cover_url }] : [],
-      });
-      if (typeof track.duration_ms === 'number' && track.duration_ms > 0) {
-        try {
-          session.setPositionState({
-            duration: track.duration_ms / 1000,
-            playbackRate: state.playback?.rate || 1,
-            position: Math.min(track.duration_ms, Math.max(0, state.playback?.position_ms ?? 0)) / 1000,
-          });
-        } catch {
-          // Some WebView builds reject invalid position state.
-        }
-      }
-    } else {
-      session.metadata = null;
-    }
-    session.playbackState = state.playback?.playing ? 'playing' : 'paused';
-  }, [state.playback?.current, state.playback?.playing, state.playback?.position_ms, state.playback?.rate]);
-
-  useEffect(() => {
-    const session = typeof navigator === 'undefined' ? null : navigator.mediaSession;
-    if (!session) return;
-    const handlers: Array<[MediaSessionAction, MediaSessionActionHandler]> = [
-      ['play', () => void ctrl.resumeRoom().catch(() => undefined)],
-      ['pause', () => void ctrl.pauseRoom().catch(() => undefined)],
-      ['nexttrack', () => void ctrl.skipRoom().catch(() => undefined)],
-    ];
-    for (const [action, handler] of handlers) {
-      try {
-        session.setActionHandler(action, handler);
-      } catch {
-        // Unsupported action on this WebView.
-      }
-    }
-    return () => {
-      for (const [action] of handlers) {
-        try {
-          session.setActionHandler(action, null);
-        } catch {
-          // Ignore unsupported actions.
-        }
-      }
-    };
-  }, [ctrl]);
 
   const [activeTab, setActiveTab] = useState<'queue' | 'search' | 'lyrics' | 'room' | 'library'>('queue');
   const [positionMs, setPositionMs] = useState(0);
+  const [seekDraft, setSeekDraft] = useState<number | null>(null);
   const searchQuery = formDrafts[`search.${state.serverUrl}.query`] ?? '';
   const selectedProvider = formDrafts[`search.${state.serverUrl}.provider`] ?? '';
   const setSearchQuery = (value: string) => storeActions.setFormDraft(`search.${state.serverUrl}.query`, value);
@@ -169,22 +128,76 @@ export function YuzuJukeboxPage({
   const [searchResults, setSearchResults] = useState<SearchTrackItem[]>([]);
   const [searching, setSearching] = useState(false);
   const searchRequest = useRef(0);
-  const [lastSearch, setLastSearch] = useState<{ query: string; provider: string; nextOffset: number; hasMore: boolean } | null>(null);
+  const [lastSearch, setLastSearch] = useState<{ query: string; provider: string; pages: Record<string, { offset: number; hasMore: boolean }>; hasMore: boolean } | null>(null);
   useEffect(() => {
     searchRequest.current += 1;
     setSearchResults([]);
     setLastSearch(null);
     setSearching(false);
+    setPasswordRoom(null);
+    setJoinPasswordDraft(null);
     return () => { searchRequest.current += 1; };
   }, [state.serverUrl]);
 
   const [passwordRoom, setPasswordRoom] = useState<RoomSummary | null>(null);
-  const roomPasswordKey = `connection.password.${roomCredentialKey(state.serverUrl, passwordRoom?.id ?? '')}`;
-  const roomPasswordDraft = formDrafts[roomPasswordKey] ?? (passwordRoom ? ctrl.getRoomPassword(passwordRoom.id) : '');
-  const setRoomPasswordDraft = (value: string) => storeActions.setFormDraft(roomPasswordKey, value);
+  const roomPasswordKey = roomCredentialKey(state.serverUrl, passwordRoom?.id ?? '');
+  const [joinPasswordDraft, setJoinPasswordDraft] = useState<{ key: string; value: string } | null>(null);
+  const roomPasswordDraft = joinPasswordDraft?.key === roomPasswordKey ? joinPasswordDraft.value : (passwordRoom ? ctrl.getRoomPassword(passwordRoom.id) : '');
+  const setRoomPasswordDraft = (value: string) => setJoinPasswordDraft({ key: roomPasswordKey, value });
   const [passwordSubmitting, setPasswordSubmitting] = useState(false);
   const [liked, setLiked] = useState(false);
   const [fullscreenOpen, setFullscreenOpen] = useState(false);
+  const [oidcConfig, setOidcConfig] = useState<OidcConfig | null>(null);
+  const [oidcDevice, setOidcDevice] = useState<OidcDeviceAuthorization | null>(null);
+  const [oidcLoading, setOidcLoading] = useState(false);
+  const oidcAbort = useRef<AbortController | null>(null);
+  useEffect(() => {
+    let active = true;
+    setOidcConfig(null);
+    setOidcDevice(null);
+    setOidcLoading(false);
+    setPasswordDraft(null);
+    if (state.settingsModalOpen) {
+      void ctrl.getOidcConfig().then((config) => { if (active) setOidcConfig(config); }).catch((error) => { if (active) toast.error(error instanceof Error ? error.message : String(error)); });
+    }
+    return () => {
+      active = false;
+      oidcAbort.current?.abort();
+      oidcAbort.current = null;
+    };
+  }, [ctrl, state.serverUrl, state.settingsModalOpen]);
+  const cancelOidc = () => {
+    oidcAbort.current?.abort();
+    oidcAbort.current = null;
+    setOidcDevice(null);
+    setOidcLoading(false);
+  };
+  const startOidc = async () => {
+    if (!oidcConfig || oidcLoading) return;
+    const abort = new AbortController();
+    oidcAbort.current = abort;
+    setOidcLoading(true);
+    try {
+      const authorization = await ctrl.startOidcDeviceFlow(oidcConfig);
+      if (abort.signal.aborted) return;
+      setOidcDevice(authorization);
+      await ctrl.completeOidcDeviceFlow(authorization, { signal: abort.signal });
+      if (abort.signal.aborted) return;
+      setOidcDevice(null);
+      toast.success(t('memberLoginSuccess'));
+      await ctrl.refreshRooms();
+    } catch (error) {
+      if (!abort.signal.aborted) {
+        setOidcDevice(null);
+        toast.error(error instanceof Error ? error.message : String(error));
+      }
+    } finally {
+      if (oidcAbort.current === abort) {
+        oidcAbort.current = null;
+        setOidcLoading(false);
+      }
+    }
+  };
 
 
   const currentTrackRef = state.playback?.current?.track_ref || '';
@@ -209,12 +222,6 @@ export function YuzuJukeboxPage({
     };
   }, [ctrl, canLike, currentTrackRef]);
 
-  useEffect(() => {
-    ctrl.setOnJukeboxPage(true);
-    return () => {
-      ctrl.setOnJukeboxPage(false);
-    };
-  }, [ctrl]);
 
   useEffect(() => {
     setPositionMs(ctrl.getDisplayPositionMs());
@@ -229,9 +236,15 @@ export function YuzuJukeboxPage({
 
   const currentTrack = state.playback?.current ?? null;
   const durationMs = currentTrack?.duration_ms ?? 0;
+  useEffect(() => { setSeekDraft(null); }, [state.currentRoomId, currentTrack?.entry_id]);
+  const displayedPosition = Math.max(0, Math.min(seekDraft ?? positionMs, durationMs));
   const isController = Boolean(state.capabilities.controller);
   const isRadioCapable = Boolean(state.capabilities.radio);
   const activeLyricIdx = activeLineIndex(state.lyrics, positionMs);
+  const currentRoom = state.rooms.find((room) => room.id === state.currentRoomId);
+  const roomProtected = (room: RoomSummary) => room.guest_access?.mode === 'static_password' || room.guest_access?.mode === 'rotating_code';
+  const bypassRoomPassword = (room: RoomSummary) => Boolean(state.identity && (state.identity.roles.includes('room_admin') || (room.id === state.currentRoomId && isController) || room.guest_access?.trusted_roles?.some((role) => state.identity?.roles.includes(role))));
+  const canReadRoomData = Boolean(state.identity?.roles.includes('listener') && currentRoom && (!roomProtected(currentRoom) || bypassRoomPassword(currentRoom)));
 
   const coverSrc = currentTrack?.cover_url
     ? resolveHttpUrl(state.serverUrl, currentTrack.cover_url)
@@ -240,19 +253,42 @@ export function YuzuJukeboxPage({
   const handleSearch = async (more = false) => {
     const q = more && lastSearch ? lastSearch.query : searchQuery.trim();
     const provider = more && lastSearch ? lastSearch.provider : selectedProvider;
-    const offset = more && lastSearch ? lastSearch.nextOffset : 0;
+    const requestedPages = more && lastSearch
+      ? Object.entries(lastSearch.pages).filter(([, page]) => page.hasMore)
+      : (provider ? [provider] : state.providers.map((item) => item.id)).map((id) => [id, { offset: 0, hasMore: true }] as const);
     if (!q) return;
+    if (requestedPages.length === 0) { toast.error(t('libNoProvider')); return; }
     const request = ++searchRequest.current;
     setSearching(true);
     try {
-      const items = await ctrl.searchTracks(q, provider || undefined, { offset, limit: 50 });
+      const results = await Promise.allSettled(requestedPages.map(async ([id, page]) => ({ id, offset: page.offset, items: await ctrl.searchTracks(q, id, { offset: page.offset, limit: 50 }) })));
       if (request !== searchRequest.current) return;
+      const pages = more && lastSearch ? { ...lastSearch.pages } : {} as Record<string, { offset: number; hasMore: boolean }>;
+      for (let index = 0; index < results.length; index += 1) {
+        const result = results[index];
+        if (result.status === 'fulfilled') {
+          const { id, offset, items } = result.value;
+          pages[id] = { offset: offset + items.length, hasMore: items.length === 50 };
+        } else {
+          const [id, page] = requestedPages[index];
+          pages[id] = page;
+          toast.error(result.reason instanceof Error ? result.reason.message : String(result.reason));
+        }
+      }
       setSearchResults((previous) => {
-        if (!more) return items;
-        const seen = new Set(previous.map((track) => track.track_ref));
-        return [...previous, ...items.filter((track) => !seen.has(track.track_ref))];
+        const merged = more ? [...previous] : [];
+        const seen = new Set(merged.map((track) => track.track_ref));
+        for (const result of results) {
+          if (result.status !== 'fulfilled') continue;
+          for (const track of result.value.items) {
+            if (seen.has(track.track_ref)) continue;
+            seen.add(track.track_ref);
+            merged.push(track);
+          }
+        }
+        return merged;
       });
-      setLastSearch({ query: q, provider, nextOffset: offset + 50, hasMore: items.length >= 50 });
+      setLastSearch({ query: q, provider, pages, hasMore: Object.values(pages).some((page) => page.hasMore) });
     } catch (error) {
       if (request === searchRequest.current) toast.error(error instanceof Error ? error.message : String(error));
     } finally {
@@ -277,6 +313,8 @@ export function YuzuJukeboxPage({
         roomId: normalizeHttpBase(draftServerUrl) === state.serverUrl ? selectedRoomId || undefined : undefined,
         password: draftPassword || undefined,
       });
+      connectionDrafts.clear();
+      setPasswordDraft(null);
       ctrl.setSettingsModalOpen(false);
       await ctrl.refreshRooms();
     } catch (error) {
@@ -299,6 +337,7 @@ export function YuzuJukeboxPage({
     try {
       await ctrl.joinRoom(passwordRoom.id, roomPasswordDraft || undefined);
       setPasswordRoom(null);
+      setJoinPasswordDraft(null);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : String(error));
     } finally {
@@ -362,14 +401,14 @@ export function YuzuJukeboxPage({
               title={t('adminTitle')}
               onClick={onOpenAdmin}
             >
-              <Settings2 className="h-4 w-4" />
+              <Shield className="h-4 w-4" />
             </Button>
             <Button
               variant="outline"
               size="sm"
               onClick={() => ctrl.setSettingsModalOpen(true)}
             >
-              <Settings2 className="mr-1.5 h-4 w-4" />
+              <ArrowRightLeft className="mr-1.5 h-4 w-4" />
               {t('switchRoom')}
             </Button>
           </div>
@@ -442,11 +481,16 @@ export function YuzuJukeboxPage({
           {/* Progress Bar */}
           <div className="flex flex-col gap-1.5">
             <Slider
-              value={[durationMs > 0 ? Math.min(positionMs, durationMs) : 0]}
+              value={[displayedPosition]}
               max={Math.max(durationMs, 1)}
               step={1000}
               disabled={!isController || !currentTrack || durationMs <= 0}
+              aria-label={t('playbackPosition')}
+              onValueChange={(values) => { if (values[0] !== undefined) setSeekDraft(values[0]); }}
+              onPointerCancel={() => setSeekDraft(null)}
+              onBlur={() => setSeekDraft(null)}
               onValueCommit={(values) => {
+                setSeekDraft(null);
                 if (values[0] !== undefined && isController) {
                   void ctrl.seekRoom(values[0]).catch((err) => {
                     toast.error(err instanceof Error ? err.message : String(err));
@@ -455,7 +499,7 @@ export function YuzuJukeboxPage({
               }}
             />
             <div className="flex justify-between text-[13px] tabular-nums text-muted-foreground">
-              <span>{formatDurationMs(positionMs)}</span>
+              <span>{formatDurationMs(displayedPosition)}</span>
               <span>{formatDurationMs(durationMs)}</span>
             </div>
           </div>
@@ -750,7 +794,7 @@ export function YuzuJukeboxPage({
                   ))}
                 </div>
               )}
-              {searchResults.length > 0 && lastSearch?.hasMore && <Button variant="outline" disabled={searching} onClick={() => void handleSearch(true)}>{t('libLoadMore')}</Button>}
+              {lastSearch?.hasMore && <Button variant="outline" disabled={searching} onClick={() => void handleSearch(true)}>{t('libLoadMore')}</Button>}
             </CardContent>
           </Card>
         </TabsContent>
@@ -802,11 +846,11 @@ export function YuzuJukeboxPage({
                   </Badge>
                 </div>
 
-                {state.radio && (
-                  <p className="text-[13px] text-muted-foreground">
-                    {state.radio.description || state.radio.source}
-                  </p>
-                )}
+                {state.radio && <div className="flex flex-col gap-2">
+                  <p className="break-words text-[13px] text-muted-foreground">{state.radio.description || state.radio.source}</p>
+                  <Badge variant="secondary" className="w-fit">{t(state.radio.once ? 'radioModeOnce' : state.radio.shuffle ? 'radioModeShuffle' : 'radioModeSequential')}</Badge>
+                  {isRadioCapable && <YuzuRadioPlayButton source={state.radio.source} state={state} ctrl={ctrl} t={t as unknown as (key: string, params?: Record<string, unknown>) => string} />}
+                </div>}
 
                 {isRadioCapable && state.radio && (
                   <Button
@@ -835,24 +879,15 @@ export function YuzuJukeboxPage({
                             <p className="truncate text-[13px] text-muted-foreground">{item.description}</p>
                           )}
                         </div>
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          onClick={() =>
-                            void ctrl.startRadio(item.source).catch((err) =>
-                              toast.error(err instanceof Error ? err.message : String(err)),
-                            )
-                          }
-                        >
-                          <Radio className="mr-1 h-3.5 w-3.5" />
-                          {t('radioStart')}
-                        </Button>
+                        <YuzuRadioPlayButton source={item.source} state={state} ctrl={ctrl} t={t as unknown as (key: string, params?: Record<string, unknown>) => string} />
                       </div>
                     ))}
                   </div>
                 )}
               </CardContent>
             </Card>
+            {isController && state.currentRoomId && <YuzuRoomOutput key={`output:${state.serverUrl}:${state.currentRoomId}:${state.identity?.id}`} roomId={state.currentRoomId} ctrl={ctrl} t={t as (key: string) => string} />}
+            {canReadRoomData && <YuzuRoomActivity key={`activity:${state.serverUrl}:${state.currentRoomId}:${state.identity?.id}`} roomId={state.currentRoomId} ctrl={ctrl} t={t as unknown as (key: string, params?: Record<string, unknown>) => string} />}
           </div>
         </TabsContent>
         <TabsContent value="library" className="mt-3">
@@ -870,7 +905,7 @@ export function YuzuJukeboxPage({
       {/* Connection & Room Switch Modal */}
       <ResponsiveModal
         open={state.settingsModalOpen}
-        onOpenChange={(open) => ctrl.setSettingsModalOpen(open)}
+        onOpenChange={(open) => { if (!open) cancelOidc(); ctrl.setSettingsModalOpen(open); }}
       >
         <ResponsiveModalContent>
           <ResponsiveModalHeader>
@@ -907,6 +942,19 @@ export function YuzuJukeboxPage({
                 placeholder="Orahako"
               />
             </div>
+            {oidcConfig && (!state.identity || state.identity.kind === 'guest') && <section className="flex flex-col gap-3 rounded-xl bg-muted/40 p-3">
+              <Button variant="outline" disabled={oidcLoading || normalizeHttpBase(draftServerUrl) !== state.serverUrl} onClick={() => void startOidc()}>{oidcLoading ? <Spinner className="mr-2 h-4 w-4" /> : <LogIn className="mr-2 h-4 w-4" />}{t('memberOidcLogin')}</Button>
+              {normalizeHttpBase(draftServerUrl) !== state.serverUrl && <p className="text-sm text-muted-foreground">{t('memberOidcConnectFirst')}</p>}
+              {oidcDevice && <>
+                <p className="text-sm text-muted-foreground">{t('memberOidcHint')}</p>
+                <div className="flex flex-wrap items-center justify-between gap-2"><span className="text-sm">{t('memberOidcUserCode')}</span><strong className="break-all font-mono tracking-wider">{oidcDevice.user_code}</strong></div>
+                <div className="flex flex-wrap gap-2">
+                  <Button size="sm" onClick={() => window.open(oidcDevice.verification_uri_complete || oidcDevice.verification_uri, '_blank', 'noopener,noreferrer')}><ExternalLink className="mr-1 h-4 w-4" />{t('memberOidcOpenBrowser')}</Button>
+                  <Button variant="outline" size="sm" onClick={() => { const clipboard = navigator.clipboard; if (!clipboard) { toast.error(t('clipboardUnavailable')); return; } void clipboard.writeText(oidcDevice.verification_uri_complete || oidcDevice.verification_uri).then(() => toast.success(t('memberOidcCopied'))).catch((error) => toast.error(error instanceof Error ? error.message : String(error))); }}><Copy className="mr-1 h-4 w-4" />{t('memberOidcCopyLink')}</Button>
+                </div>
+              </>}
+              {oidcLoading && <div className="flex flex-wrap items-center justify-between gap-2"><span className="text-sm text-muted-foreground">{t('memberOidcWaiting')}</span><Button variant="ghost" size="sm" onClick={cancelOidc}>{t('cancel')}</Button></div>}
+            </section>}
 
             <div className="flex flex-col gap-1.5">
               <label className="text-[13px] font-medium text-foreground">{t('roomPassword')}</label>
@@ -920,17 +968,6 @@ export function YuzuJukeboxPage({
             </div>
 
             <div className="flex items-center justify-between">
-            {state.identity && (
-              <Button
-                variant="outline"
-                onClick={() => {
-                  ctrl.logout();
-                  ctrl.setSettingsModalOpen(false);
-                }}
-              >
-                {t('logout')}
-              </Button>
-            )}
               <span className="text-sm text-foreground">{t('autoListen')}</span>
               <Switch
                 checked={settings.autoListen}
@@ -956,8 +993,9 @@ export function YuzuJukeboxPage({
                       variant={room.id === state.currentRoomId ? 'default' : 'outline'}
                       className="justify-between"
                       onClick={() => {
-                        if (room.guest_access?.mode === 'static_password' || room.has_password === true) {
+                        if (roomProtected(room) && !bypassRoomPassword(room)) {
                           setPasswordRoom(room);
+                          setJoinPasswordDraft(null);
                           ctrl.setSettingsModalOpen(false);
                           return;
                         }
@@ -966,7 +1004,7 @@ export function YuzuJukeboxPage({
                       }}
                     >
                       <span className="flex min-w-0 items-center gap-1.5">
-                        {(room.guest_access?.mode === 'static_password' || room.has_password) && <LockKeyhole className="h-3.5 w-3.5 shrink-0" />}
+                        {roomProtected(room) && <LockKeyhole className="h-3.5 w-3.5 shrink-0" />}
                         <span className="truncate">{room.name}</span>
                       </span>
                       {room.listener_count !== undefined && (
@@ -981,13 +1019,14 @@ export function YuzuJukeboxPage({
             )}
             </fieldset>
           </ResponsiveModalBody>
+          {state.identity && <div className="px-4 pb-3"><Button variant="outline" disabled={oidcLoading} onClick={() => { cancelOidc(); void ctrl.logout().then(() => ctrl.setSettingsModalOpen(false)).catch((error) => toast.error(error instanceof Error ? error.message : String(error))); }}>{t('logout')}</Button></div>}
           <ResponsiveModalFooter>
             {state.connStatus === 'online' && (
               <Button variant="outline" onClick={() => ctrl.disconnect()}>
                 {t('disconnect')}
               </Button>
             )}
-            <Button disabled={!hydrated} onClick={() => void handleSaveAndConnect()}>
+            <Button disabled={!hydrated || oidcLoading} onClick={() => void handleSaveAndConnect()}>
               {t('saveAndConnect')}
             </Button>
           </ResponsiveModalFooter>
@@ -997,7 +1036,7 @@ export function YuzuJukeboxPage({
       <ResponsiveModal
         open={passwordRoom !== null}
         onOpenChange={(open) => {
-          if (!open) setPasswordRoom(null);
+          if (!open) { setPasswordRoom(null); setJoinPasswordDraft(null); }
         }}
       >
         <ResponsiveModalContent>
@@ -1024,7 +1063,7 @@ export function YuzuJukeboxPage({
             />
           </ResponsiveModalBody>
           <ResponsiveModalFooter>
-            <Button variant="outline" onClick={() => setPasswordRoom(null)}>
+            <Button variant="outline" onClick={() => { setPasswordRoom(null); setJoinPasswordDraft(null); }}>
               {t('cancel')}
             </Button>
             <Button
@@ -1050,4 +1089,77 @@ export function YuzuJukeboxPage({
       />
     </div>
   );
+}
+
+function YuzuRoomOutput({ roomId, ctrl, t }: { roomId: string; ctrl: YuzuControllerActions; t: (key: string) => string }) {
+  const [volume, setVolume] = useState<number | null | undefined>(undefined);
+  const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [reload, setReload] = useState(0);
+  const active = useRef(true);
+  useEffect(() => {
+    active.current = true;
+    setVolume(undefined);
+    setError('');
+    let cancelled = false;
+    void ctrl.roomOutput(roomId).then((output) => { if (!cancelled) setVolume(output.volume); }).catch((reason) => { if (!cancelled) setError(reason instanceof Error ? reason.message : String(reason)); });
+    return () => { cancelled = true; active.current = false; };
+  }, [roomId, ctrl, reload]);
+  const save = async (value: number) => {
+    if (saving) return;
+    setSaving(true);
+    try {
+      await ctrl.setRoomOutput(roomId, value);
+      if (active.current) setVolume(value);
+    } catch (reason) {
+      if (active.current) {
+        toast.error(reason instanceof Error ? reason.message : String(reason));
+        setReload((value) => value + 1);
+      }
+    } finally {
+      if (active.current) setSaving(false);
+    }
+  };
+  return <Card className="border-border bg-card"><CardContent className="flex flex-col gap-3 p-4">
+    <div className="flex items-center justify-between gap-2"><h3 className="text-sm font-semibold">{t('roomOutputTitle')}</h3>{typeof volume === 'number' && <span className="text-sm tabular-nums">{volume}%</span>}</div>
+    <p className="text-[13px] text-muted-foreground">{t('roomOutputHint')}</p>
+    {error ? <div className="flex flex-col gap-2"><p className="break-words text-sm text-destructive">{error}</p><Button variant="outline" size="sm" onClick={() => setReload((value) => value + 1)}>{t('refreshData')}</Button></div> : volume === undefined ? <Spinner className="h-4 w-4" /> : volume === null ? <Button variant="outline" size="sm" disabled={saving} onClick={() => void save(50)}>{t('roomOutputSet')}</Button> : <Slider aria-label={t('roomOutputTitle')} value={[volume]} max={100} step={1} disabled={saving} onValueChange={(values) => { if (values[0] !== undefined) setVolume(values[0]); }} onValueCommit={(values) => { if (values[0] !== undefined) void save(values[0]); }} />}
+  </CardContent></Card>;
+}
+
+function YuzuRoomActivity({ roomId, ctrl, t }: { roomId: string; ctrl: YuzuControllerActions; t: (key: string, params?: Record<string, unknown>) => string }) {
+  const [tab, setTab] = useState<'history' | 'stats'>('history');
+  const [history, setHistory] = useState<HistoryEntry[]>([]);
+  const [stats, setStats] = useState<StatsEntry[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [reload, setReload] = useState(0);
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setError('');
+    const load = async () => {
+      try {
+        if (tab === 'history') { const rows = await ctrl.roomHistory(roomId); if (!cancelled) setHistory(rows); }
+        else { const rows = await ctrl.roomStats(roomId); if (!cancelled) setStats(rows); }
+      } catch (reason) {
+        if (!cancelled) setError(reason instanceof Error ? reason.message : String(reason));
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    };
+    void load();
+    return () => { cancelled = true; };
+  }, [ctrl, roomId, tab, reload]);
+  const rows = tab === 'history' ? history : stats;
+  return <Card className="border-border bg-card md:col-span-2"><CardContent className="flex flex-col gap-3 p-4">
+    <div className="flex items-center justify-between gap-2"><h3 className="text-sm font-semibold">{t('roomActivityTitle')}</h3><Button variant="ghost" size="icon-sm" disabled={loading} aria-label={t('refreshData')} onClick={() => setReload((value) => value + 1)}><RefreshCw /></Button></div>
+    <Tabs value={tab} onValueChange={(value) => setTab(value as typeof tab)}><TabsList className="grid w-full grid-cols-2"><TabsTrigger value="history">{t('roomActivityHistory')}</TabsTrigger><TabsTrigger value="stats">{t('roomActivityStats')}</TabsTrigger></TabsList></Tabs>
+    {loading ? <Spinner className="h-4 w-4" /> : error ? <p className="break-words text-sm text-destructive">{error}</p> : rows.length === 0 ? <p className="text-sm text-muted-foreground">{t('libNoRecentPlays')}</p> : <div className="flex max-h-80 flex-col overflow-y-auto">
+      {rows.map((entry, index) => <div key={`${entry.track_ref}:${index}`} className="flex min-w-0 items-center justify-between gap-2 border-b border-border/50 py-2 last:border-0">
+        <div className="min-w-0 flex-1"><p className="truncate text-sm font-medium">{entry.title}</p><p className="truncate text-[13px] text-muted-foreground">{entry.artist}{'play_count' in entry ? ` · ${t('libPlayCount', { count: entry.play_count })}` : ` · ${new Date(entry.started_at).toLocaleString()}`}</p></div>
+        <Button variant="ghost" size="icon-sm" aria-label={t('addToQueue')} onClick={() => void ctrl.addTrack(entry.track_ref).catch((reason) => toast.error(reason instanceof Error ? reason.message : String(reason)))}><Plus /></Button>
+      </div>)}
+    </div>}
+  </CardContent></Card>;
 }

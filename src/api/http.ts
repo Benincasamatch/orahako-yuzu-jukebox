@@ -23,6 +23,7 @@ export interface SearchTracksParams {
 export class YuzuHttpApi {
   private readonly http: PluginHttpService;
   private getBaseUrl: () => string;
+  private onUnauthorized?: (token: string) => void;
 
   constructor(http: PluginHttpService, getBaseUrl: () => string) {
     this.http = http;
@@ -31,6 +32,10 @@ export class YuzuHttpApi {
 
   setBaseUrlGetter(getter: () => string): void {
     this.getBaseUrl = getter;
+  }
+
+  setUnauthorizedHandler(handler: (token: string) => void): void {
+    this.onUnauthorized = handler;
   }
 
   private async sendJson<T>(
@@ -61,6 +66,7 @@ export class YuzuHttpApi {
     const bodyText = await res.text();
 
     if (res.status < 200 || res.status >= 300) {
+      if (res.status === 401 && options?.token) this.onUnauthorized?.(options.token);
       let code = 'internal';
       let message = `HTTP ${res.status}`;
       try {
@@ -82,6 +88,7 @@ export class YuzuHttpApi {
       }
       throw new YuzuError(code, message);
     }
+    if (res.status === 204) return undefined as T;
 
     try {
       return JSON.parse(bodyText) as T;
@@ -201,6 +208,21 @@ export class YuzuHttpApi {
         ...(accessToken ? { access_token: accessToken } : {}),
       },
     });
+  }
+
+  async revokeSession(token: string, baseUrl = this.getBaseUrl()): Promise<void> {
+    const response = await fetch(resolveHttpUrl(baseUrl, '/api/v1/auth/session'), {
+      method: 'DELETE',
+      headers: { accept: 'application/json', authorization: `Bearer ${token}` },
+      redirect: 'follow',
+    });
+    if (response.status === 401) {
+      this.onUnauthorized?.(token);
+      return;
+    }
+    if (response.status < 200 || response.status >= 300) {
+      throw new YuzuError('internal', `HTTP ${response.status}`);
+    }
   }
 }
 

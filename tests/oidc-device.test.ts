@@ -123,4 +123,39 @@ describe('oidcDevice', () => {
       (err: unknown) => err instanceof YuzuError && err.code === 'forbidden' && err.message === 'denied by user',
     );
   });
+  it('does not contact the token endpoint after an already cancelled flow', async () => {
+    const abort = new AbortController();
+    abort.abort();
+    let calls = 0;
+    await assert.rejects(pollOidcDeviceToken({
+      device_code: 'cancelled', user_code: 'CODE', verification_uri: 'https://id.example.org/device',
+      expires_in: 300, interval: 1, token_endpoint: 'https://id.example.org/token', client_id: 'cli',
+    }, { signal: abort.signal, fetchFn: async () => { calls += 1; return new Response('{}'); }, sleepFn: async () => {} }),
+    (error: unknown) => error instanceof DOMException && error.name === 'AbortError');
+    assert.equal(calls, 0);
+  });
+
+  it('rejects cancellation while waiting for the next token poll', async () => {
+    const abort = new AbortController();
+    let calls = 0;
+    const pending = pollOidcDeviceToken({
+      device_code: 'cancelled', user_code: 'CODE', verification_uri: 'https://id.example.org/device',
+      expires_in: 300, interval: 100, token_endpoint: 'https://id.example.org/token', client_id: 'cli',
+    }, { signal: abort.signal, fetchFn: async () => { calls += 1; return new Response('{}'); } });
+    abort.abort();
+    await assert.rejects(pending, (error: unknown) => error instanceof DOMException && error.name === 'AbortError');
+    assert.equal(calls, 0);
+  });
+
+  it('does not accept tokens returned after cancellation during response parsing', async () => {
+    const abort = new AbortController();
+    await assert.rejects(pollOidcDeviceToken({
+      device_code: 'cancelled', user_code: 'CODE', verification_uri: 'https://id.example.org/device',
+      expires_in: 300, interval: 1, token_endpoint: 'https://id.example.org/token', client_id: 'cli',
+    }, { signal: abort.signal, sleepFn: async () => {}, fetchFn: async () => {
+      const response = new Response('{}');
+      response.json = async () => { abort.abort(); return { id_token: 'late-token' }; };
+      return response;
+    } }), (error: unknown) => error instanceof DOMException && error.name === 'AbortError');
+  });
 });

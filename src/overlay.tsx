@@ -12,6 +12,7 @@ export interface YuzuOverlayInject {
   };
   controller: YuzuControllerActions;
   onOpenPage: () => void;
+  placement: 'overlay' | 'sidebar';
 }
 
 export type YuzuOverlayProps = DerivedComponentProps<
@@ -28,6 +29,7 @@ export function YuzuMiniPlayerOverlay({
   useState: useControllerState,
   controller: ctrl,
   onOpenPage,
+  placement,
 }: YuzuOverlayProps) {
   const settings = useStore();
   const state = useControllerState();
@@ -47,7 +49,9 @@ export function YuzuMiniPlayerOverlay({
     : '';
 
   return (
-    <div className="yuzu-mini-player-bar pointer-events-none fixed inset-x-0 z-40 flex justify-center px-3">
+    <div className={placement === 'sidebar'
+      ? 'yuzu-mini-player-sidebar w-full min-w-0 p-2'
+      : 'yuzu-mini-player-bar pointer-events-none fixed inset-x-0 z-40 flex justify-center px-3'}>
       <div className="pointer-events-auto flex w-full max-w-md items-center gap-2.5 rounded-2xl border border-border bg-card/95 p-2 shadow-lg backdrop-blur">
         <button
           type="button"

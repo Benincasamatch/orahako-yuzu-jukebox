@@ -1,4 +1,4 @@
-import { resolveHttpUrl } from '../config';
+import { resolveHttpUrl } from '../config.ts';
 import type {
   CreateRoomInput,
   HistoryEntry,
@@ -10,7 +10,7 @@ import type {
   StatsEntry,
   UpdateRoomInput,
 } from '../protocol/types';
-import { YuzuError } from '../protocol/types';
+import { YuzuError } from '../protocol/types.ts';
 
 type HttpMethod = 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
 
@@ -27,10 +27,19 @@ interface ErrorBody {
  * PATCH/DELETE from the WebView origin (https://localhost).
  */
 export class YuzuAdminApi {
-  constructor(
-    private readonly getBaseUrl: () => string,
-    private readonly getToken: () => string,
-  ) {}
+  private readonly getBaseUrl: () => string;
+  private readonly getToken: () => string;
+  private onUnauthorized?: (token: string) => void;
+
+  constructor(getBaseUrl: () => string, getToken: () => string, options: { onUnauthorized?: (token: string) => void } = {}) {
+    this.getBaseUrl = getBaseUrl;
+    this.getToken = getToken;
+    this.onUnauthorized = options.onUnauthorized;
+  }
+
+  setUnauthorizedHandler(handler: (token: string) => void): void {
+    this.onUnauthorized = handler;
+  }
 
   private async request<T>(method: HttpMethod, path: string, body?: unknown): Promise<T> {
     const token = this.getToken();
@@ -52,10 +61,11 @@ export class YuzuAdminApi {
       body: body === undefined ? undefined : JSON.stringify(body),
       redirect: 'follow',
     });
+    if (response.status === 401 && token) this.onUnauthorized?.(token);
     const text = await response.text();
 
     if (!response.ok) {
-      let code = 'internal';
+      let code = response.status === 401 ? 'unauthorized' : 'internal';
       let message = `HTTP ${response.status}`;
       try {
         const parsed = JSON.parse(text) as ErrorBody;

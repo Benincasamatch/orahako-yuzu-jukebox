@@ -1,18 +1,18 @@
 import { createObservableSource, type MutableObservableSource, type ObservableSource } from '@orahako/sdk';
-import { YuzuAdminApi } from './api/admin';
-import { YuzuLibraryApi } from './api/library';
-import { YuzuHttpApi } from './api/http';
+import { YuzuAdminApi } from './api/admin.ts';
+import { YuzuLibraryApi } from './api/library.ts';
+import { YuzuHttpApi } from './api/http.ts';
 import {
   pollOidcDeviceToken,
   startOidcDeviceAuthorization,
   type DeviceFlowPollOptions,
-} from './auth/oidcDevice';
-import { DEFAULT_SERVER_URL, deriveWsBase, normalizeHttpBase, roomCredentialKey } from './config';
-import { activeLineIndex, parseLrc, type LyricLine } from './player/lyrics';
-import { AudioRenderer } from './player/renderer';
-import { shouldBePositionMs } from './player/drift';
-import { YuzuClient, type ConnStatus } from './protocol/client';
-import { QueueReplica } from './protocol/queue_protocol';
+} from './auth/oidcDevice.ts';
+import { DEFAULT_SERVER_URL, deriveWsBase, normalizeHttpBase, resolveHttpUrl, roomCredentialKey } from './config.ts';
+import { activeLineIndex, parseLrc, type LyricLine } from './player/lyrics.ts';
+import { AudioRenderer } from './player/renderer.ts';
+import { shouldBePositionMs } from './player/drift.ts';
+import { YuzuClient, type ConnStatus } from './protocol/client.ts';
+import { QueueReplica } from './protocol/queue_protocol.ts';
 import { RoomJoinSnapshot, type RoomSnapshot } from './protocol/room_join.ts';
 import type {
   CreateRoomInput,
@@ -52,9 +52,27 @@ import type {
   RoomPlayerInfo,
   SearchCategory,
   SearchEntity,
+  CredentialResult,
+  QrLoginStartResult,
+  QrLoginPollResult,
+  PlayerCommandOp,
+  PlayerCommandResult,
+  ExternalBindingCode,
 } from './protocol/types';
-import { YuzuError } from './protocol/types';
+import { YuzuError } from './protocol/types.ts';
 import type { YuzuStoreHandle } from './store';
+
+export type ControllerMessageKey =
+  | 'controllerAdminCredentialsRequired'
+  | 'controllerAdminPasswordInvalid'
+  | 'controllerNotInRoom'
+  | 'controllerAudioFailed'
+  | 'controllerSessionExpired'
+  | 'controllerConnectionChanged'
+  | 'controllerJoinSuperseded'
+  | 'controllerJoinClosed'
+  | 'controllerInvalidTrackRef'
+  | 'controllerProtocolError';
 
 export interface YuzuControllerState {
   serverUrl: string;
@@ -115,7 +133,7 @@ export interface YuzuControllerActions {
     adminPassword?: string;
   }): Promise<void>;
   disconnect(): void;
-  logout(): void;
+  logout(): Promise<void>;
   refreshRooms(): Promise<void>;
   getRoomPassword(roomId: string, serverUrl?: string): string;
   joinRoom(roomId: string, password?: string): Promise<void>;
@@ -149,8 +167,8 @@ export interface YuzuControllerActions {
   removePlaylistItem(id: string, ord: number): Promise<void>;
   movePlaylistItem(id: string, ord: number, toOrd: number): Promise<void>;
   bindPlaylist(provider: string, playlistId: string, name?: string): Promise<PlaylistInfo>;
-  syncPlaylist(id: string): Promise<PlaylistInfo>;
-  detachPlaylist(id: string): Promise<PlaylistInfo>;
+  syncPlaylist(id: string): Promise<{ synced: number }>;
+  detachPlaylist(id: string): Promise<{ detached: string }>;
   listAccountPlaylists(provider: string): Promise<AccountPlaylist[]>;
   addAccountPlaylistTrack(provider: string, playlistId: string, trackId: string): Promise<void>;
   searchCategory(provider: string, q: string, category: SearchCategory, options?: { offset?: number; limit?: number }): Promise<SearchEntity[]>;
@@ -167,6 +185,13 @@ export interface YuzuControllerActions {
   uploadMedia(file: File, meta?: { title?: string; artist?: string }): Promise<SearchTrackItem>;
   deleteMedia(trackRef: string): Promise<void>;
   cacheOverview(): Promise<CacheOverview>;
+  listProviders(): Promise<ProviderInfo[]>;
+  evictCache(trackRef: string): Promise<void>;
+  setCredential(providerId: string, payload: string): Promise<CredentialResult>;
+  qrLoginStart(providerId: string): Promise<QrLoginStartResult>;
+  qrLoginPoll(providerId: string, key: string): Promise<QrLoginPollResult>;
+  playerCommand(id: string, op: PlayerCommandOp, value: number | boolean): Promise<PlayerCommandResult>;
+  issueExternalBindingCode(): Promise<ExternalBindingCode>;
   pruneCache(unusedDays: number): Promise<{ evicted: number; freed_bytes: number }>;
   listPlayers(): Promise<PlayerInfo[]>;
   createPlayer(id: string, name: string): Promise<PlayerCredentialResult>;
@@ -218,7 +243,6 @@ export interface YuzuControllerActions {
   setMuted(muted: boolean): void;
   setAutoListen(enabled: boolean): void;
   setShowMiniPlayer(enabled: boolean): void;
-  setOnJukeboxPage(active: boolean): void;
   setSettingsModalOpen(open: boolean): void;
   clearError(): void;
   getDisplayPositionMs(): number;
@@ -232,9 +256,11 @@ export class YuzuController {
   private readonly adminApi: YuzuAdminApi;
   private readonly libraryApi: YuzuLibraryApi;
   private queueReplica = new QueueReplica();
-  private pendingJoin: { roomId: string; snapshot: RoomJoinSnapshot; buffered: RoomSnapshot[] } | null = null;
+  private pendingJoin: { roomId: string; snapshot: RoomJoinSnapshot } | null = null;
   private joinSequence = 0;
   private joinTail: Promise<void> = Promise.resolve();
+  private roomJoinTasks = 0;
+  private roomTransportUsed = false;
   private client: YuzuClient | null = null;
   private clientUnsubscribers: Array<() => void> = [];
   private audio: HTMLAudioElement | null = null;
@@ -242,10 +268,18 @@ export class YuzuController {
   private syncTimer: ReturnType<typeof setInterval> | null = null;
   private joinedRoomId = '';
   private disposed = false;
+  private readonly translate: (key: ControllerMessageKey) => string;
+  private authSequence = 0;
+  private queueSyncTask: Promise<unknown> | null = null;
+  private readonly hydrationWaiters = new Set<() => void>();
+  private mediaTrack: Playback['current'] = null;
+  private mediaHasTrack = false;
+  private mediaCanSkip = false;
 
-  constructor(store: YuzuStoreHandle, api: YuzuHttpApi) {
+  constructor(store: YuzuStoreHandle, api: YuzuHttpApi, translate: (key: ControllerMessageKey) => string) {
     this.store = store;
     this.api = api;
+    this.translate = translate;
     this.adminApi = new YuzuAdminApi(
       () => this.store.source.getSnapshot().serverUrl,
       () => this.store.source.getSnapshot().sessionToken,
@@ -260,6 +294,10 @@ export class YuzuController {
       serverUrl: initialSettings.serverUrl,
       personalPaused: !initialSettings.autoListen,
     });
+    const onUnauthorized = (token: string): void => this.expireSession(token);
+    this.api.setUnauthorizedHandler(onUnauthorized);
+    this.adminApi.setUnauthorizedHandler(onUnauthorized);
+    this.libraryApi.setUnauthorizedHandler(onUnauthorized);
 
     if (typeof Audio !== 'undefined') {
       this.audio = new Audio();
@@ -276,9 +314,11 @@ export class YuzuController {
 
   async bootstrap(): Promise<void> {
     if (this.disposed) return;
+    const sequence = this.authSequence;
     await this.waitForHydration();
-    if (this.disposed) return;
+    if (this.disposed || sequence !== this.authSequence) return;
     const settings = this.store.source.getSnapshot();
+    this.applyListeningSettings();
     if (!settings.sessionToken && !settings.lastRoomId) {
       // First launch: the room list requires authentication, so wait for the
       // user to connect from the page or settings instead of hitting a 401.
@@ -298,22 +338,26 @@ export class YuzuController {
   }
 
   private async waitForHydration(): Promise<void> {
-    if (this.store.hydrated.getSnapshot()) return;
+    if (this.store.hydrated.getSnapshot() || this.disposed) return;
     await new Promise<void>((resolve) => {
-      const check = (): void => {
-        if (this.store.hydrated.getSnapshot()) {
-          unsubscribe();
-          resolve();
-        }
+      const finish = (): void => {
+        unsubscribe();
+        this.hydrationWaiters.delete(finish);
+        resolve();
       };
-      const unsubscribe = this.store.hydrated.subscribe(check);
-      check();
+      const unsubscribe = this.store.hydrated.subscribe(() => {
+        if (this.store.hydrated.getSnapshot()) finish();
+      });
+      this.hydrationWaiters.add(finish);
+      if (this.store.hydrated.getSnapshot() || this.disposed) finish();
     });
   }
 
   async refreshRooms(): Promise<void> {
     if (this.disposed) return;
-    const token = this.store.source.getSnapshot().sessionToken || undefined;
+    const { sessionToken, serverUrl } = this.store.source.getSnapshot();
+    const sequence = this.authSequence;
+    const token = sessionToken || undefined;
     if (!token && this.state.getSnapshot().connStatus !== 'online') {
       this.patchState({ roomsLoading: false });
       return;
@@ -321,12 +365,13 @@ export class YuzuController {
     this.patchState({ roomsLoading: true });
     try {
       const rooms = await this.api.listRooms(token);
-      this.patchState({ rooms, roomsLoading: false, errorMessage: '' });
+      if (!this.disposed && sequence === this.authSequence && serverUrl === this.store.source.getSnapshot().serverUrl) {
+        this.patchState({ rooms, roomsLoading: false, errorMessage: '' });
+      }
     } catch (error) {
-      this.patchState({
-        roomsLoading: false,
-        errorMessage: this.formatError(error),
-      });
+      if (!this.disposed && sequence === this.authSequence && serverUrl === this.store.source.getSnapshot().serverUrl) {
+        this.patchState({ roomsLoading: false, errorMessage: this.formatError(error) });
+      }
     }
   }
 
@@ -338,6 +383,9 @@ export class YuzuController {
     adminPassword?: string;
   }): Promise<void> {
     if (this.disposed) return;
+    const sequence = this.authSequence;
+    await this.waitForHydration();
+    if (this.disposed || sequence !== this.authSequence) return;
 
     if (options?.serverUrl !== undefined) {
       const normalized = normalizeHttpBase(options.serverUrl);
@@ -372,26 +420,37 @@ export class YuzuController {
     this.patchState({ identity: authOk.identity });
 
     await this.loadCatalogs(authOk.session_token);
+    if (client !== this.client || this.disposed) return;
 
     const targetRoomId = options?.roomId ?? settings.lastRoomId;
     if (targetRoomId) {
       if (this.state.getSnapshot().rooms.length === 0) {
         await this.refreshRooms();
       }
+      if (client !== this.client || this.disposed) return;
       await this.joinRoom(targetRoomId, options?.password);
     } else if (this.state.getSnapshot().rooms.length === 0) {
       await this.refreshRooms();
     }
   }
 
-  logout(): void {
+  async logout(): Promise<void> {
+    const { sessionToken, serverUrl } = this.store.source.getSnapshot();
+    this.store.actions.setAdminPassword('');
     this.store.actions.resetSession();
     this.store.actions.setLastRoomId('');
     this.disconnect();
-    this.patchState({ rooms: [], errorMessage: '' });
+    this.patchState({ rooms: [], providers: [], radioCatalog: [], errorMessage: '' });
+    if (sessionToken) await this.api.revokeSession(sessionToken, serverUrl);
   }
 
   disconnect(): void {
+    this.authSequence += 1;
+    for (const finish of this.hydrationWaiters) finish();
+    if (this.syncTimer !== null) {
+      clearInterval(this.syncTimer);
+      this.syncTimer = null;
+    }
     this.joinedRoomId = '';
     this.teardownClient();
     this.queueReplica.reset();
@@ -422,14 +481,17 @@ export class YuzuController {
   async joinRoom(roomId: string, password?: string): Promise<void> {
     if (this.disposed) return;
     const client = this.client;
-    if (!client || client.status !== 'online') {
+    if (!client || (client.status !== 'online' && this.roomJoinTasks === 0)) {
       await this.connectAndJoin({ roomId, password });
       return;
     }
     const serverUrl = this.store.source.getSnapshot().serverUrl;
     const roomPassword = password === undefined ? this.getRoomPassword(roomId, serverUrl) : password;
     const sequence = ++this.joinSequence;
-    const task = this.performRoomJoin(roomId, password, roomPassword, serverUrl, client, sequence, this.joinTail);
+    this.pendingJoin?.snapshot.abort(new YuzuError('internal', this.translate('controllerJoinSuperseded')));
+    this.roomJoinTasks += 1;
+    const task = this.performRoomJoin(roomId, password, roomPassword, serverUrl, this.authSequence, sequence, this.joinTail)
+      .finally(() => { this.roomJoinTasks -= 1; });
     this.joinTail = task.catch(() => {});
     return task;
   }
@@ -439,47 +501,68 @@ export class YuzuController {
     password: string | undefined,
     roomPassword: string,
     serverUrl: string,
-    client: YuzuClient,
+    authSequence: number,
     sequence: number,
     previous: Promise<void>,
   ): Promise<void> {
     await previous;
-    if (client !== this.client || this.disposed || sequence !== this.joinSequence) {
-      throw new YuzuError('internal', 'Room join superseded');
+    if (!this.client || this.disposed || authSequence !== this.authSequence || sequence !== this.joinSequence) {
+      throw new YuzuError('internal', this.translate('controllerJoinSuperseded'));
     }
-    const pending = { roomId, snapshot: new RoomJoinSnapshot(), buffered: [] as RoomSnapshot[] };
+    let client = this.client;
+    const oldRoomId = this.joinedRoomId;
+    this.joinedRoomId = '';
+    this.clearRoomState();
+    if (oldRoomId) await client.request('room.leave', { room_id: oldRoomId });
+    if (client !== this.client || this.disposed || sequence !== this.joinSequence) {
+      throw new YuzuError('internal', this.translate('controllerJoinSuperseded'));
+    }
+    if (this.roomTransportUsed) {
+      // Room broadcasts have no room/epoch tag, and leave ACK precedes actor cleanup.
+      // A fresh transport is the only boundary that excludes late old-room frames.
+      const paused = this.state.getSnapshot().personalPaused;
+      this.teardownClient(false);
+      this.renderer?.dispose();
+      this.renderer = null;
+      client = this.ensureClient(serverUrl);
+      this.setPersonalPaused(paused);
+      await client.connect();
+      if (client !== this.client || this.disposed || authSequence !== this.authSequence) {
+        throw new YuzuError('internal', this.translate('controllerJoinSuperseded'));
+      }
+      const authOk = await this.authenticate(client);
+      if (client !== this.client || this.disposed || authSequence !== this.authSequence || sequence !== this.joinSequence) {
+        throw new YuzuError('internal', this.translate('controllerJoinSuperseded'));
+      }
+      this.store.actions.setSessionToken(authOk.session_token);
+      this.patchState({ identity: authOk.identity });
+    }
+    this.roomTransportUsed = true;
+    const pending = { roomId, snapshot: new RoomJoinSnapshot() };
     this.pendingJoin = pending;
-    let accepted = false;
     try {
-      await Promise.all([
-        client.request('room.join', {
-          room_id: roomId,
-          ...(roomPassword ? { password: roomPassword } : {}),
-        }).then(() => { accepted = true; }),
-        pending.snapshot.ready,
+      await Promise.race([
+        Promise.all([
+          client.request('room.join', {
+            room_id: roomId,
+            ...(roomPassword ? { password: roomPassword } : {}),
+          }),
+          pending.snapshot.ready,
+        ]),
+        pending.snapshot.cancelled,
       ]);
       if (client !== this.client || this.disposed || sequence !== this.joinSequence) {
-        throw new YuzuError('internal', 'Room join superseded');
+        throw new YuzuError('internal', this.translate('controllerJoinSuperseded'));
       }
-
       this.queueReplica = pending.snapshot.queueReplica;
       this.joinedRoomId = roomId;
       this.pendingJoin = null;
-      if (password !== undefined) {
-        this.store.actions.setRoomPassword(serverUrl, roomId, password);
-      }
+      if (password !== undefined) this.store.actions.setRoomPassword(serverUrl, roomId, password);
       this.store.actions.setLastRoomId(roomId);
       const matched = this.state.getSnapshot().rooms.find((room) => room.id === roomId);
       const snapshot = pending.snapshot.state;
-      this.patchState({
-        ...snapshot,
-        currentRoomId: roomId,
-        currentRoomName: matched?.name || roomId,
-        capabilities: {},
-        errorMessage: '',
-      });
+      this.patchState({ ...snapshot, currentRoomId: roomId, currentRoomName: matched?.name || roomId, capabilities: {}, errorMessage: '' });
       if (snapshot.playback) this.handlePlaybackChanged(snapshot.playback);
-
       const token = this.store.source.getSnapshot().sessionToken || undefined;
       try {
         const capabilities = await this.api.getRoomCapabilities(roomId, token);
@@ -488,9 +571,10 @@ export class YuzuController {
         if (client === this.client && sequence === this.joinSequence) this.patchState({ capabilities: {} });
       }
     } catch (error) {
-      if (!accepted && client === this.client && this.joinedRoomId && this.pendingJoin === pending) {
-        this.pendingJoin = null;
-        for (const snapshot of pending.buffered) this.handleRoomSnapshot(client, snapshot);
+      pending.snapshot.abort(error instanceof Error ? error : new Error(String(error)));
+      if (this.pendingJoin === pending) this.pendingJoin = null;
+      if (client === this.client && client.status === 'online') {
+        await client.request('room.leave', { room_id: roomId }).catch(() => {});
       }
       throw error;
     } finally {
@@ -499,36 +583,23 @@ export class YuzuController {
   }
 
   async leaveRoom(): Promise<void> {
-    if (!this.client || !this.joinedRoomId) return;
+    const sequence = ++this.joinSequence;
+    this.pendingJoin?.snapshot.abort(new YuzuError('internal', this.translate('controllerJoinClosed')));
+    await this.joinTail;
+    if (sequence !== this.joinSequence || this.disposed) return;
+    const client = this.client;
     const roomId = this.joinedRoomId;
     this.joinedRoomId = '';
-    try {
-      await this.client.request('room.leave', { room_id: roomId });
-    } catch {
-      // Ignore leave errors when disconnecting.
-    }
     this.store.actions.setLastRoomId('');
+    this.clearRoomState();
+    if (client && roomId) await client.request('room.leave', { room_id: roomId });
+  }
+
+  private clearRoomState(): void {
+    this.queueSyncTask = null;
     this.queueReplica.reset();
-    const emptyPlayback: Playback = {
-      current: null,
-      position_ms: 0,
-      updated_at: Date.now(),
-      playing: false,
-      rate: 1,
-    };
-    this.renderer?.render(emptyPlayback);
-    this.patchState({
-      currentRoomId: '',
-      currentRoomName: '',
-      capabilities: {},
-      playback: null,
-      queue: [],
-      queueReady: false,
-      listeners: [],
-      radio: null,
-      lyrics: [],
-      lyricsTrackRef: '',
-    });
+    this.renderer?.render({ current: null, position_ms: 0, updated_at: Date.now(), playing: false, rate: 1 });
+    this.patchState({ currentRoomId: '', currentRoomName: '', capabilities: {}, playback: null, queue: [], queueReady: false, listeners: [], radio: null, lyrics: [], lyricsTrackRef: '' });
   }
 
   async getOidcConfig(): Promise<OidcConfig | null> {
@@ -543,56 +614,86 @@ export class YuzuController {
     auth: OidcDeviceAuthorization,
     opts?: DeviceFlowPollOptions,
   ): Promise<Identity> {
+    const sequence = this.authSequence;
+    const serverUrl = this.store.source.getSnapshot().serverUrl;
     const tokens = await pollOidcDeviceToken(auth, opts);
-    return this.loginWithOidcTokens(tokens.idToken, tokens.accessToken);
+    opts?.signal?.throwIfAborted();
+    if (this.disposed || sequence !== this.authSequence || serverUrl !== this.store.source.getSnapshot().serverUrl) {
+      throw new YuzuError('internal', this.translate('controllerConnectionChanged'));
+    }
+    return this.loginWithOidcTokens(tokens.idToken, tokens.accessToken, opts?.signal);
   }
 
-  async loginWithOidcTokens(idToken: string, accessToken?: string): Promise<Identity> {
+  async loginWithOidcTokens(idToken: string, accessToken?: string, signal?: AbortSignal): Promise<Identity> {
     const roomId = this.joinedRoomId || this.store.source.getSnapshot().lastRoomId;
     const serverUrl = this.store.source.getSnapshot().serverUrl;
-
+    const sequence = ++this.authSequence;
+    signal?.throwIfAborted();
     const authOk = await this.api.oidcAuth(idToken, accessToken);
-    if (this.disposed || serverUrl !== this.store.source.getSnapshot().serverUrl) {
-      throw new YuzuError('internal', 'Connection changed during authentication');
+    if (signal?.aborted || this.disposed || sequence !== this.authSequence || serverUrl !== this.store.source.getSnapshot().serverUrl) {
+      await this.api.revokeSession(authOk.session_token, serverUrl);
+      signal?.throwIfAborted();
+      throw new YuzuError('internal', this.translate('controllerConnectionChanged'));
     }
     this.store.actions.setAdminPassword('');
     this.store.actions.setSessionToken(authOk.session_token);
     this.disconnect();
-
-    await this.connectAndJoin({
-      roomId: roomId || undefined,
-    });
-
-    return this.state.getSnapshot().identity ?? authOk.identity;
+    const appliedSequence = this.authSequence;
+    const onAbort = (): void => {
+      if (this.store.source.getSnapshot().sessionToken !== authOk.session_token) return;
+      this.store.actions.resetSession();
+      this.disconnect();
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+    try {
+      await this.connectAndJoin({ roomId: roomId || undefined });
+      signal?.throwIfAborted();
+      if (this.disposed || appliedSequence !== this.authSequence) {
+        throw new YuzuError('internal', this.translate('controllerConnectionChanged'));
+      }
+      return this.state.getSnapshot().identity ?? authOk.identity;
+    } finally {
+      signal?.removeEventListener('abort', onAbort);
+      if (signal?.aborted) await this.api.revokeSession(authOk.session_token, serverUrl);
+    }
   }
 
   async loginAdmin(name: string, password: string): Promise<Identity> {
     const nickname = name.trim();
     if (!nickname || !password) {
-      throw new YuzuError('bad_request', '请输入管理员昵称和密码');
+      throw new YuzuError('bad_request', this.translate('controllerAdminCredentialsRequired'));
     }
     const roomId = this.joinedRoomId || this.store.source.getSnapshot().lastRoomId;
+    const serverUrl = this.store.source.getSnapshot().serverUrl;
     this.disconnect();
-    const client = this.ensureClient(this.store.source.getSnapshot().serverUrl);
+    const client = this.ensureClient(serverUrl);
 
     try {
       await client.connect();
       if (client !== this.client || this.disposed) {
-        throw new YuzuError('internal', 'Connection changed during authentication');
+        throw new YuzuError('internal', this.translate('controllerConnectionChanged'));
       }
       const authOk = await client.authGuest(nickname, password);
       if (client !== this.client || this.disposed) {
-        throw new YuzuError('internal', 'Connection changed during authentication');
+        await this.api.revokeSession(authOk.session_token, serverUrl);
+        throw new YuzuError('internal', this.translate('controllerConnectionChanged'));
       }
       if (!authOk.identity.roles.includes('room_admin')) {
-        throw new YuzuError('forbidden', '管理员密码错误');
+        await this.api.revokeSession(authOk.session_token, serverUrl);
+        throw new YuzuError('forbidden', this.translate('controllerAdminPasswordInvalid'));
       }
       this.store.actions.setNickname(nickname);
       this.store.actions.setAdminPassword(password);
       this.store.actions.setSessionToken(authOk.session_token);
       this.patchState({ identity: authOk.identity, errorMessage: '' });
       await this.loadCatalogs(authOk.session_token);
+      if (client !== this.client || this.disposed) {
+        throw new YuzuError('internal', this.translate('controllerConnectionChanged'));
+      }
       await this.refreshRooms();
+      if (client !== this.client || this.disposed) {
+        throw new YuzuError('internal', this.translate('controllerConnectionChanged'));
+      }
       if (roomId) await this.joinRoom(roomId);
       return authOk.identity;
     } catch (error) {
@@ -602,16 +703,7 @@ export class YuzuController {
   }
 
   async logoutAdmin(): Promise<void> {
-    const hasAdminPassword = Boolean(this.store.source.getSnapshot().adminPassword);
-    const isOidc = this.state.getSnapshot().identity?.kind === 'oidc';
-    if (!hasAdminPassword && !isOidc) return;
-    const roomId = this.joinedRoomId || this.store.source.getSnapshot().lastRoomId;
-    this.store.actions.setAdminPassword('');
-    this.store.actions.resetSession();
-    this.disconnect();
-    await this.connectAndJoin({
-      roomId: roomId || undefined,
-    });
+    await this.logout();
   }
 
   async listAdminRooms(): Promise<RoomSummary[]> {
@@ -723,11 +815,11 @@ export class YuzuController {
     return this.libraryApi.bindPlaylist(provider, playlistId, name);
   }
 
-  async syncPlaylist(id: string): Promise<PlaylistInfo> {
+  async syncPlaylist(id: string): Promise<{ synced: number }> {
     return this.libraryApi.syncPlaylist(id);
   }
 
-  async detachPlaylist(id: string): Promise<PlaylistInfo> {
+  async detachPlaylist(id: string): Promise<{ detached: string }> {
     return this.libraryApi.detachPlaylist(id);
   }
 
@@ -776,7 +868,7 @@ export class YuzuController {
 
   async likeTrack(trackRef: string): Promise<void> {
     const [provider, ...rest] = trackRef.split(':');
-    if (!provider || rest.length === 0) throw new YuzuError('bad_request', 'invalid track ref');
+    if (!provider || rest.length === 0) throw new YuzuError('bad_request', this.translate('controllerInvalidTrackRef'));
     await this.libraryApi.like(provider, rest.join(':'));
   }
 
@@ -802,8 +894,36 @@ export class YuzuController {
     return this.libraryApi.cache();
   }
 
+  async listProviders(): Promise<ProviderInfo[]> {
+    return this.libraryApi.providers();
+  }
+
   async pruneCache(unusedDays: number): Promise<{ evicted: number; freed_bytes: number }> {
     return this.libraryApi.pruneCache(unusedDays);
+  }
+
+  async evictCache(trackRef: string): Promise<void> {
+    await this.libraryApi.evictCache(trackRef);
+  }
+
+  async setCredential(providerId: string, payload: string): Promise<CredentialResult> {
+    return this.libraryApi.setCredential(providerId, payload);
+  }
+
+  async qrLoginStart(providerId: string): Promise<QrLoginStartResult> {
+    return this.libraryApi.qrLoginStart(providerId);
+  }
+
+  async qrLoginPoll(providerId: string, key: string): Promise<QrLoginPollResult> {
+    return this.libraryApi.qrLoginPoll(providerId, key);
+  }
+
+  async playerCommand(id: string, op: PlayerCommandOp, value: number | boolean): Promise<PlayerCommandResult> {
+    return this.libraryApi.playerCommand(id, op, value);
+  }
+
+  async issueExternalBindingCode(): Promise<ExternalBindingCode> {
+    return this.libraryApi.issueExternalBindingCode();
   }
 
   async listPlayers(): Promise<PlayerInfo[]> {
@@ -984,14 +1104,27 @@ export class YuzuController {
   }
 
   togglePersonalPause(): void {
-    if (!this.renderer) return;
-    if (this.renderer.isPersonalPaused) {
-      this.renderer.resumePersonal();
-      this.patchState({ personalPaused: false, autoplayBlocked: false });
+    this.setPersonalPaused(!this.state.getSnapshot().personalPaused);
+  }
+
+  private setPersonalPaused(paused: boolean): void {
+    if (paused) {
+      this.renderer?.pausePersonal();
+    } else if (this.state.getSnapshot().personalPaused) {
+      this.renderer?.resumePersonal();
     } else {
-      this.renderer.pausePersonal();
-      this.patchState({ personalPaused: true });
+      this.renderer?.resumeAfterGesture();
     }
+    this.patchState({ personalPaused: paused, ...(paused ? {} : { autoplayBlocked: false }) });
+  }
+
+  private applyListeningSettings(): void {
+    const settings = this.store.source.getSnapshot();
+    if (this.audio) {
+      this.audio.volume = settings.volume;
+      this.audio.muted = settings.muted;
+    }
+    this.setPersonalPaused(!settings.autoListen);
   }
 
   resumeAfterGesture(): void {
@@ -1019,13 +1152,7 @@ export class YuzuController {
 
   setAutoListen(enabled: boolean): void {
     this.store.actions.setAutoListen(enabled);
-    if (enabled && this.renderer?.isPersonalPaused) {
-      this.renderer.resumePersonal();
-      this.patchState({ personalPaused: false });
-    } else if (!enabled && this.renderer && !this.renderer.isPersonalPaused) {
-      this.renderer.pausePersonal();
-      this.patchState({ personalPaused: true });
-    }
+    this.setPersonalPaused(!enabled);
   }
 
   setShowMiniPlayer(enabled: boolean): void {
@@ -1046,10 +1173,11 @@ export class YuzuController {
   }
 
   getDisplayPositionMs(): number {
-    const playback = this.state.getSnapshot().playback;
+    const state = this.state.getSnapshot();
+    const playback = state.playback;
     if (!playback || !playback.current) return 0;
     const serverNow = this.client ? this.client.clock.serverNow() : Date.now();
-    const raw = shouldBePositionMs(playback, serverNow);
+    const raw = state.personalPaused && this.audio ? this.audio.currentTime * 1000 : shouldBePositionMs(playback, serverNow);
     return Math.max(0, Math.min(playback.current.duration_ms || raw, raw));
   }
 
@@ -1060,14 +1188,11 @@ export class YuzuController {
   }
 
   dispose(): void {
+    if (this.disposed) return;
+    this.disconnect();
     this.disposed = true;
-    if (this.syncTimer !== null) {
-      clearInterval(this.syncTimer);
-      this.syncTimer = null;
-    }
-    this.teardownClient();
-    this.renderer?.dispose();
-    this.renderer = null;
+    for (const finish of this.hydrationWaiters) finish();
+    this.clearMediaSession();
     this.audio = null;
   }
 
@@ -1087,27 +1212,27 @@ export class YuzuController {
         () => {
           this.patchState({ autoplayBlocked: true });
         },
-        (message) => {
-          this.patchState({ errorMessage: message });
+        () => {
+          this.patchState({ errorMessage: this.translate('controllerAudioFailed') });
         },
       );
-      const settings = this.store.source.getSnapshot();
-      this.renderer.setVolume(settings.volume);
-      this.renderer.setMuted(settings.muted);
-      if (!settings.autoListen) {
-        this.renderer.pausePersonal();
-      }
     }
+    this.applyListeningSettings();
 
     if (this.syncTimer === null) {
       this.syncTimer = setInterval(() => {
         this.renderer?.tick();
+        this.syncMediaSession();
       }, 500);
     }
 
     this.clientUnsubscribers = [
       client.onStatusChange((connStatus) => {
         this.patchState({ connStatus });
+        if (connStatus === 'reconnecting' || connStatus === 'offline') {
+          this.pendingJoin?.snapshot.abort(new YuzuError('internal', this.translate('controllerJoinClosed')));
+          this.queueSyncTask = null;
+        }
       }),
       client.onBroadcast('playback.changed', (data: Playback) => {
         this.handleRoomSnapshot(client, { type: 'playback.changed', data });
@@ -1124,13 +1249,32 @@ export class YuzuController {
       client.onBroadcast('radio.changed', (data: { radio: RadioState | null }) => {
         this.handleRoomSnapshot(client, { type: 'radio.changed', data });
       }),
-      client.onSessionReset(async () => {
-        const authOk = await this.authenticate(client);
+      client.onBroadcast('error', (data: { code?: string; message?: string }) => {
         if (client !== this.client || this.disposed) return;
-        this.store.actions.setSessionToken(authOk.session_token);
-        this.patchState({ identity: authOk.identity });
-        if (this.joinedRoomId) {
-          await this.joinRoom(this.joinedRoomId);
+        const error = new YuzuError(data?.code ?? 'internal', data?.message ?? this.translate('controllerProtocolError'));
+        this.patchState({ errorMessage: this.formatError(error) });
+        if (error.code === 'unauthorized') {
+          this.expireSession(this.store.source.getSnapshot().sessionToken);
+        } else if (error.code === 'queue_snapshot_failed') {
+          const replica = this.pendingJoin?.snapshot.queueReplica ?? this.queueReplica;
+          replica.markResyncRequired();
+          if (!this.pendingJoin) this.patchState({ queueReady: false });
+          this.requestQueueSync(client, this.pendingJoin?.roomId ?? this.joinedRoomId, replica);
+        }
+      }),
+      client.onSessionReset(async () => {
+        try {
+          const roomId = this.joinedRoomId || this.state.getSnapshot().currentRoomId;
+          this.joinedRoomId = '';
+          this.roomTransportUsed = false;
+          const authOk = await this.authenticate(client);
+          if (client !== this.client || this.disposed) return;
+          this.store.actions.setSessionToken(authOk.session_token);
+          this.patchState({ identity: authOk.identity });
+          if (roomId) await this.joinRoom(roomId);
+        } catch (error) {
+          if (client === this.client && !this.disposed) this.patchState({ errorMessage: this.formatError(error) });
+          throw error;
         }
       }),
     ];
@@ -1138,9 +1282,12 @@ export class YuzuController {
     return client;
   }
 
-  private teardownClient(): void {
-    this.joinSequence += 1;
-    this.pendingJoin?.snapshot.abort(new YuzuError('internal', 'Connection closed during room join'));
+  private teardownClient(cancelJoins = true): void {
+    if (cancelJoins) this.joinSequence += 1;
+    this.roomTransportUsed = false;
+    this.pendingJoin?.snapshot.abort(new YuzuError('internal', this.translate('controllerJoinClosed')));
+    this.pendingJoin = null;
+    this.queueSyncTask = null;
     for (const unsub of this.clientUnsubscribers) {
       unsub();
     }
@@ -1156,27 +1303,42 @@ export class YuzuController {
     if (settings.sessionToken && adminPassword === undefined) {
       try {
         return await client.authToken(settings.sessionToken);
-      } catch {
-        if (client === this.client) this.store.actions.resetSession();
+      } catch (error) {
+        if (client === this.client && error instanceof YuzuError && error.code === 'unauthorized') {
+          this.expireSession(settings.sessionToken);
+        }
+        throw error;
       }
     }
     return client.authGuest(settings.nickname, (adminPassword ?? settings.adminPassword) || undefined);
   }
 
+  private expireSession(token: string): void {
+    if (!token || this.disposed || token !== this.store.source.getSnapshot().sessionToken) return;
+    this.store.actions.resetSession();
+    this.store.actions.setAdminPassword('');
+    this.disconnect();
+    this.patchState({ rooms: [], providers: [], radioCatalog: [], errorMessage: this.translate('controllerSessionExpired') });
+  }
+
   private async loadCatalogs(token: string): Promise<void> {
+    const client = this.client;
+    const serverUrl = this.store.source.getSnapshot().serverUrl;
     const [providers, radioCatalog] = await Promise.all([
       this.api.listProviders(token).catch(() => []),
       this.api.getRadioCatalog(token).catch(() => []),
     ]);
-    this.patchState({ providers, radioCatalog });
+    if (client === this.client && !this.disposed && serverUrl === this.store.source.getSnapshot().serverUrl && token === this.store.source.getSnapshot().sessionToken) {
+      this.patchState({ providers, radioCatalog });
+    }
   }
 
   private handleRoomSnapshot(client: YuzuClient, snapshot: RoomSnapshot): void {
+    if (client !== this.client || this.disposed || (!this.pendingJoin && !this.joinedRoomId)) return;
     const pending = this.pendingJoin;
     const replica = pending?.snapshot.queueReplica ?? this.queueReplica;
     try {
       if (pending) {
-        pending.buffered.push(snapshot);
         pending.snapshot.accept(snapshot);
         return;
       }
@@ -1202,13 +1364,29 @@ export class YuzuController {
     } catch {
       replica.markResyncRequired();
       const roomId = pending?.roomId ?? this.joinedRoomId;
-      if (roomId) void client.request('queue.sync', { room_id: roomId }).catch(() => {});
+      if (!pending) this.patchState({ queueReady: false });
+      this.requestQueueSync(client, roomId, replica);
     }
+  }
+
+  private requestQueueSync(client: YuzuClient, roomId: string, replica: QueueReplica): void {
+    if (!roomId || this.queueSyncTask || client !== this.client || this.disposed) return;
+    const task = client.request('queue.sync', { room_id: roomId });
+    this.queueSyncTask = task;
+    void task.catch((error: unknown) => {
+      if (client !== this.client || this.queueSyncTask !== task) return;
+      replica.markResyncRequired();
+      this.patchState({ errorMessage: this.formatError(error), queueReady: false });
+      this.pendingJoin?.snapshot.abort(error instanceof Error ? error : new Error(String(error)));
+    }).finally(() => {
+      if (this.queueSyncTask === task) this.queueSyncTask = null;
+    });
   }
 
   private handlePlaybackChanged(playback: Playback): void {
     this.patchState({ playback });
     this.renderer?.render(playback);
+    this.syncMediaSession();
 
     const trackRef = playback.current?.track_ref ?? '';
     if (!trackRef) {
@@ -1220,15 +1398,16 @@ export class YuzuController {
     if (trackRef !== this.state.getSnapshot().lyricsTrackRef) {
       this.patchState({ lyrics: [], lyricsTrackRef: trackRef });
       const token = this.store.source.getSnapshot().sessionToken || undefined;
+      const clientAtRequest = this.client;
       void this.api
         .getLyrics(trackRef, token)
         .then((res) => {
-          if (this.state.getSnapshot().lyricsTrackRef !== trackRef) return;
+          if (clientAtRequest !== this.client || this.disposed || this.state.getSnapshot().lyricsTrackRef !== trackRef) return;
           const lines = res.lrc ? parseLrc(res.lrc, res.tlrc) : [];
           this.patchState({ lyrics: lines });
         })
         .catch(() => {
-          if (this.state.getSnapshot().lyricsTrackRef === trackRef) {
+          if (clientAtRequest === this.client && !this.disposed && this.state.getSnapshot().lyricsTrackRef === trackRef) {
             this.patchState({ lyrics: [] });
           }
         });
@@ -1237,13 +1416,79 @@ export class YuzuController {
 
   private requireRoomClient(): YuzuClient {
     if (!this.client || this.client.status !== 'online' || !this.joinedRoomId) {
-      throw new YuzuError('internal', '尚未连接到房间');
+      throw new YuzuError('internal', this.translate('controllerNotInRoom'));
     }
     return this.client;
   }
 
   private patchState(partial: Partial<YuzuControllerState>): void {
     this.state.set((prev) => ({ ...prev, ...partial }));
+    this.syncMediaSession();
+  }
+
+  private syncMediaSession(): void {
+    if (this.disposed || typeof navigator === 'undefined' || !navigator.mediaSession) return;
+    const session = navigator.mediaSession;
+    const state = this.state.getSnapshot();
+    const playback = state.playback;
+    const track = playback?.current ?? null;
+    if (track !== this.mediaTrack) {
+      this.mediaTrack = track;
+      session.metadata = track && typeof MediaMetadata !== 'undefined' ? new MediaMetadata({
+        title: track.title,
+        artist: track.artist,
+        album: track.album,
+        artwork: track.cover_url ? [{ src: resolveHttpUrl(state.serverUrl, track.cover_url) }] : [],
+      }) : null;
+    }
+    session.playbackState = track ? playback?.playing && !state.personalPaused && !state.autoplayBlocked ? 'playing' : 'paused' : 'none';
+    if (typeof session.setPositionState === 'function') {
+      if (track && track.duration_ms > 0 && playback && playback.rate > 0) {
+        session.setPositionState({ duration: track.duration_ms / 1000, playbackRate: playback.rate, position: this.getDisplayPositionMs() / 1000 });
+      } else {
+        session.setPositionState();
+      }
+    }
+    const hasTrack = track !== null;
+    const canSkip = hasTrack && Boolean(state.capabilities.controller);
+    if (hasTrack !== this.mediaHasTrack || canSkip !== this.mediaCanSkip) {
+      this.mediaHasTrack = hasTrack;
+      this.mediaCanSkip = canSkip;
+      this.setMediaHandler('play', hasTrack ? () => {
+        const current = this.state.getSnapshot();
+        if (current.personalPaused || current.autoplayBlocked) this.setPersonalPaused(false);
+      } : null);
+      this.setMediaHandler('pause', hasTrack ? () => {
+        if (!this.state.getSnapshot().personalPaused) this.setPersonalPaused(true);
+      } : null);
+      this.setMediaHandler('nexttrack', canSkip ? () => {
+        if (!this.state.getSnapshot().capabilities.controller) return;
+        void this.skipRoom().catch((error: unknown) => this.patchState({ errorMessage: this.formatError(error) }));
+      } : null);
+    }
+  }
+
+  private setMediaHandler(action: MediaSessionAction, handler: MediaSessionActionHandler | null): void {
+    const session = navigator.mediaSession;
+    if (typeof session.setActionHandler !== 'function') return;
+    try {
+      session.setActionHandler(action, handler);
+    } catch {
+      // Some WebViews expose Media Session without implementing every action.
+    }
+  }
+
+  private clearMediaSession(): void {
+    if (typeof navigator === 'undefined' || !navigator.mediaSession) return;
+    this.setMediaHandler('play', null);
+    this.setMediaHandler('pause', null);
+    this.setMediaHandler('nexttrack', null);
+    navigator.mediaSession.metadata = null;
+    navigator.mediaSession.playbackState = 'none';
+    navigator.mediaSession.setPositionState?.();
+    this.mediaTrack = null;
+    this.mediaHasTrack = false;
+    this.mediaCanSkip = false;
   }
 
   private formatError(error: unknown): string {

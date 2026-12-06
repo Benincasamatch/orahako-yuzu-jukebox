@@ -31,11 +31,14 @@ import {
 import { Copy, ExternalLink, Plus, RefreshCw, Settings2, Trash2, Users } from 'lucide-react';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { toast } from 'sonner';
+import { toDataURL } from 'qrcode';
+import { sanitizeFormDraft } from './form-drafts';
 import type { YuzuControllerActions, YuzuControllerState } from './controller';
 import type { YuzuDictionary } from './i18n';
 import type {
   CacheOverview,
   CreateRoomInput,
+  ExternalBindingCode,
   HistoryEntry,
   IntegrationInfo,
   IntegrationScopeBindingInfo,
@@ -44,8 +47,11 @@ import type {
   OidcConfig,
   OidcDeviceAuthorization,
   PlayerInfo,
+  PlayerCommandOp,
   PlaylistInfo,
   PrincipalInfo,
+  ProviderInfo,
+  QrLoginPollResult,
   RoomAccessCode,
   RoomAccessMode,
   RoomOutput,
@@ -85,21 +91,251 @@ interface AdminDraftPersistence {
   serverUrl: string;
   formDrafts: Record<string, string>;
   setFormDraft: (key: string, value: string) => void;
+  clearFormDraft: (key: string) => void;
 }
 
 const AdminDraftContext = createContext<AdminDraftPersistence | null>(null);
 
-function useAdminDraft<T>(key: string, fallback: T): [T, Dispatch<SetStateAction<T>>] {
+function useAdminDraft<T>(key: string, fallback: T): [T, Dispatch<SetStateAction<T>>, () => void] {
   const persistence = useContext(AdminDraftContext)!;
+  const persistenceRef = useRef(persistence);
+  persistenceRef.current = persistence;
   const storageKey = `${persistence.serverUrl}:admin:${key}`;
   const raw = persistence.formDrafts[storageKey];
-  const stored = useMemo(() => raw === undefined ? undefined : JSON.parse(raw) as T, [raw]);
-  const value: T = raw === undefined ? fallback : stored as T;
+  const stored = useMemo(() => {
+    if (raw === undefined) return undefined;
+    try {
+      const sanitized = sanitizeFormDraft(storageKey, raw);
+      return sanitized === undefined ? undefined : JSON.parse(sanitized) as unknown;
+    } catch {
+      return undefined;
+    }
+  }, [raw, storageKey]);
+  let initial: T = fallback;
+  if (typeof stored === typeof fallback && stored !== null) {
+    if (typeof fallback === 'object' && fallback !== null && !Array.isArray(stored)) {
+      const fields = Object.entries(fallback).filter(([field, value]) => typeof (stored as Record<string, unknown>)[field] === typeof value);
+      initial = { ...fallback, ...Object.fromEntries(fields.map(([field]) => [field, (stored as Record<string, unknown>)[field]])) };
+    } else if (typeof fallback !== 'object') initial = stored as T;
+  }
+  const [draft, setDraft] = useState<{ key: string; value: T } | null>(null);
+  const value = draft?.key === storageKey ? draft.value : initial;
+  const valueRef = useRef(value);
+  valueRef.current = value;
+  const timer = useRef<number | undefined>(undefined);
+  const pending = useRef<{ key: string; value: string } | null>(null);
+  useEffect(() => () => {
+    window.clearTimeout(timer.current);
+    if (pending.current) persistenceRef.current.setFormDraft(pending.current.key, pending.current.value);
+    pending.current = null;
+    timer.current = undefined;
+  }, [storageKey]);
   const setValue: Dispatch<SetStateAction<T>> = (next) => {
-    const resolved = typeof next === 'function' ? (next as (previous: T) => T)(value) : next;
-    persistence.setFormDraft(storageKey, JSON.stringify(resolved));
+    const resolved = typeof next === 'function' ? (next as (previous: T) => T)(valueRef.current) : next;
+    valueRef.current = resolved;
+    setDraft({ key: storageKey, value: resolved });
+    const encoded = sanitizeFormDraft(storageKey, JSON.stringify(resolved));
+    if (encoded === undefined || encoded === pending.current?.value) return;
+    window.clearTimeout(timer.current);
+    if (encoded === raw) {
+      pending.current = null;
+      timer.current = undefined;
+      return;
+    }
+    pending.current = { key: storageKey, value: encoded };
+    timer.current = window.setTimeout(() => {
+      if (pending.current) persistenceRef.current.setFormDraft(pending.current.key, pending.current.value);
+      pending.current = null;
+      timer.current = undefined;
+    }, 500);
   };
-  return [value, setValue];
+  const clear = () => {
+    window.clearTimeout(timer.current);
+    timer.current = undefined;
+    pending.current = null;
+    setDraft(null);
+    persistence.clearFormDraft(storageKey);
+  };
+  return [value, setValue, clear];
+}
+
+function CopySecretButton({ t, value }: { t: AdminT; value: string }) {
+  return <Button variant="outline" size="sm" onClick={() => {
+    void navigator.clipboard.writeText(value).then(() => toast.success(t('adminCopied'))).catch((error) => toast.error(error instanceof Error ? error.message : String(error)));
+  }}><Copy className="mr-1.5 h-4 w-4" />{t('adminCopy')}</Button>;
+}
+
+function ConfirmActionButton({ t, label, action, rotate = false, children }: {
+  t: AdminT;
+  label: string;
+  action: () => Promise<void>;
+  rotate?: boolean;
+  children: React.ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const submit = async () => {
+    setBusy(true);
+    try {
+      await action();
+      setOpen(false);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return <>
+    <Button variant="outline" size="sm" className={rotate ? undefined : 'text-destructive'} aria-label={rotate ? t('adminRotateKey') : t('adminDelete')} onClick={() => setOpen(true)}>{children}</Button>
+    <Dialog open={open} onOpenChange={(next) => { if (!busy) setOpen(next); }}>
+      <DialogContent><DialogHeader><DialogTitle>{rotate ? t('adminRotateConfirm') : t('adminDeleteConfirm')}</DialogTitle><DialogDescription>{label} · {rotate ? t('adminRotateHint') : t('adminDangerHint')}</DialogDescription></DialogHeader>
+        <DialogFooter><Button variant="outline" disabled={busy} onClick={() => setOpen(false)}>{t('cancel')}</Button><Button variant="destructive" disabled={busy} onClick={() => void submit()}>{busy && <Spinner className="mr-2 h-4 w-4" />}{t('adminConfirm')}</Button></DialogFooter>
+      </DialogContent>
+    </Dialog>
+  </>;
+}
+
+function ProvidersPanel({ t, ctrl }: { t: AdminT; ctrl: YuzuControllerActions }) {
+  const [providers, setProviders] = useState<ProviderInfo[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const refresh = useCallback(async () => {
+    setLoading(true);
+    try {
+      setProviders(await ctrl.listProviders());
+      setError('');
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : String(failure));
+    } finally {
+      setLoading(false);
+    }
+  }, [ctrl]);
+  useEffect(() => { void refresh(); }, [refresh]);
+  return <Card className="border-border bg-card"><CardContent className="flex flex-col gap-3 p-3">
+    <div className="flex items-center justify-between gap-2"><p className="text-[15px] font-semibold">{t('adminProviders')}</p><Button variant="outline" size="sm" disabled={loading} aria-label={t('adminRefresh')} onClick={() => void refresh()}>{loading ? <Spinner className="h-4 w-4" /> : <RefreshCw className="h-4 w-4" />}</Button></div>
+    {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+    {!loading && !error && providers.length === 0 && <p className="text-sm text-muted-foreground">{t('adminProvidersEmpty')}</p>}
+    {providers.map((provider) => <ProviderCredentialEditor key={provider.id} t={t} ctrl={ctrl} provider={provider} refresh={refresh} />)}
+  </CardContent></Card>;
+}
+
+function ProviderCredentialEditor({ t, ctrl, provider, refresh }: {
+  t: AdminT; ctrl: YuzuControllerActions; provider: ProviderInfo; refresh: () => Promise<void>;
+}) {
+  const [mode, setMode] = useState<'credential' | 'qr' | null>(null);
+  const [payload, setPayload] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [qr, setQr] = useState<{ key: string; image: string; result: QrLoginPollResult } | null>(null);
+  const [error, setError] = useState('');
+  const generation = useRef(0);
+  useEffect(() => () => { generation.current += 1; }, []);
+  const qrComplete = qr?.result.status === 'ok' || qr?.result.status === 'expired';
+  useEffect(() => {
+    if (!qr?.key || qrComplete) return;
+    let active = true;
+    let timer: number | undefined;
+    const poll = async () => {
+      try {
+        const result = await ctrl.qrLoginPoll(provider.id, qr.key);
+        if (!active) return;
+        setQr((current) => current ? { ...current, result } : null);
+        if (result.status === 'ok') {
+          toast.success(t('adminCredentialSaved'));
+          await refresh();
+        } else if (result.status !== 'expired') timer = window.setTimeout(() => void poll(), 2000);
+      } catch (failure) {
+        if (active) setError(failure instanceof Error ? failure.message : String(failure));
+      }
+    };
+    timer = window.setTimeout(() => void poll(), 2000);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [qr?.key, qrComplete, ctrl, provider.id, refresh, t]);
+  const close = () => {
+    generation.current += 1;
+    setMode(null);
+    setPayload('');
+    setQr(null);
+    setError('');
+    setBusy(false);
+  };
+  const save = async () => {
+    if (!payload.trim()) return;
+    setBusy(true);
+    setError('');
+    try {
+      await ctrl.setCredential(provider.id, payload.trim());
+      close();
+      toast.success(t('adminCredentialSaved'));
+      await refresh();
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : String(failure));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const startQr = async () => {
+    const current = ++generation.current;
+    setMode('qr');
+    setQr(null);
+    setError('');
+    setBusy(true);
+    try {
+      const start = await ctrl.qrLoginStart(provider.id);
+      const image = await toDataURL(start.qr_content, { width: 264, margin: 2, color: { dark: '#000000', light: '#ffffff' } });
+      if (generation.current !== current) return;
+      setQr({ key: start.key, image, result: { status: 'waiting', message: '' } });
+    } catch (failure) {
+      if (generation.current === current) setError(failure instanceof Error ? failure.message : String(failure));
+    } finally {
+      if (generation.current === current) setBusy(false);
+    }
+  };
+  const status = provider.credential_status === 'ok' ? t('adminCredentialOk') : provider.credential_status === 'invalid' ? t('adminCredentialInvalid') : provider.credential_status === 'none' ? t('adminCredentialNone') : t('adminCredentialUnset');
+  const qrStatus = qr?.result.status === 'scanned' ? t('adminQrScanned') : qr?.result.status === 'ok' ? t('adminQrOk') : qr?.result.status === 'expired' ? t('adminQrExpired') : t('adminQrWaiting');
+  return <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-muted/40 p-3">
+    <div className="min-w-0"><p className="font-medium">{provider.name ?? provider.id}</p><p className="text-xs text-muted-foreground">{provider.id} · {status}{provider.account?.name ? ` · ${provider.account.name}` : ''}</p></div>
+    {provider.credential_status !== 'none' && <div className="flex flex-wrap gap-2"><Button variant="outline" size="sm" onClick={() => { setError(''); setMode('credential'); }}>{t('adminSetCredential')}</Button><Button variant="outline" size="sm" onClick={() => void startQr()}>{t('adminQrLogin')}</Button></div>}
+    <ResponsiveModal open={mode !== null} onOpenChange={(open) => { if (!open) close(); }}><ResponsiveModalContent><ResponsiveModalHeader><ResponsiveModalTitle>{provider.name ?? provider.id} · {mode === 'qr' ? t('adminQrLogin') : t('adminSetCredential')}</ResponsiveModalTitle><ResponsiveModalDescription>{mode === 'qr' ? t('adminQrHint') : t('adminCredentialHint')}</ResponsiveModalDescription></ResponsiveModalHeader>
+      {mode === 'credential' ? <form id={`provider-credential-${provider.id}`} className="flex flex-col gap-2" onSubmit={(event) => { event.preventDefault(); void save(); }}><label className="flex flex-col gap-1.5"><span className="text-xs font-medium text-muted-foreground">{t('adminCredentialPayload')}</span><textarea className="min-h-32 rounded-lg border border-border bg-background p-3 font-mono text-sm" value={payload} onChange={(event) => setPayload(event.target.value)} autoComplete="off" spellCheck={false} /></label></form> : <div className="flex flex-col items-center gap-3">{busy && <Spinner className="h-6 w-6" />}{qr && <><img src={qr.image} width={264} height={264} alt={t('adminQrLogin')} className="max-w-full rounded-lg" /><p role="status" className="text-sm">{qrStatus}</p>{qr.result.message && <p className="text-sm text-muted-foreground">{qr.result.message}</p>}</>}</div>}
+      {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+      <ResponsiveModalFooter><Button variant="outline" onClick={close}>{t('adminClose')}</Button>{mode === 'credential' ? <Button type="submit" form={`provider-credential-${provider.id}`} disabled={busy || !payload.trim()}>{busy && <Spinner className="mr-2 h-4 w-4" />}{t('adminSave')}</Button> : <Button disabled={busy} onClick={() => void startQr()}>{t('adminQrRestart')}</Button>}</ResponsiveModalFooter>
+    </ResponsiveModalContent></ResponsiveModal>
+  </div>;
+}
+
+function PlayerTelemetry({ t, ctrl, player, refresh }: { t: AdminT; ctrl: YuzuControllerActions; player: PlayerInfo; refresh: () => Promise<void> }) {
+  const [volume, setVolume, clearVolume] = useAdminDraft(`player:${player.id}:remote-volume`, String(player.volume ?? 0));
+  const [busy, setBusy] = useState(false);
+  const command = async (op: PlayerCommandOp, value: number | boolean) => {
+    setBusy(true);
+    try {
+      await ctrl.playerCommand(player.id, op, value);
+      if (op === 'set_volume') clearVolume();
+      toast.success(t('adminCommandSent'));
+      await refresh();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const parsedVolume = Number(volume);
+  const canVolume = player.online && player.caps.includes('volume');
+  const canMute = player.online && player.caps.includes('mute');
+  return <div className="flex flex-col gap-2 rounded-lg bg-muted/40 p-2">
+    <dl className="grid grid-cols-2 gap-x-3 gap-y-1 text-xs"><dt className="text-muted-foreground">{t('adminDevice')}</dt><dd className="break-all">{player.device || '—'}</dd><dt className="text-muted-foreground">{t('adminVersion')}</dt><dd>{player.version || '—'}</dd><dt className="text-muted-foreground">{t('adminCapabilities')}</dt><dd>{player.caps.join(', ') || '—'}</dd><dt className="text-muted-foreground">{t('adminLastSeen')}</dt><dd>{player.last_seen_at ? formatTime(player.last_seen_at) : '—'}</dd><dt className="text-muted-foreground">{t('adminConnectedAt')}</dt><dd>{player.connected_at ? formatTime(player.connected_at) : '—'}</dd><dt className="text-muted-foreground">{t('adminCurrentVolume')}</dt><dd>{player.volume ?? '—'}</dd><dt className="text-muted-foreground">{t('adminMuted')}</dt><dd>{player.muted === undefined ? '—' : player.muted ? t('adminEnabled') : t('adminDisabled')}</dd></dl>
+    <div className="flex flex-wrap items-center gap-2"><label className="flex items-center gap-2 text-xs"><span>{t('adminRemoteVolume')}</span><Input className="w-20" type="number" min={0} max={100} step={1} disabled={!canVolume || busy} value={volume} onChange={(event) => setVolume(event.target.value)} /></label><Button variant="outline" size="sm" disabled={!canVolume || busy || !volume.trim() || !Number.isInteger(parsedVolume) || parsedVolume < 0 || parsedVolume > 100} onClick={() => void command('set_volume', parsedVolume)}>{t('adminApply')}</Button><Button variant="outline" size="sm" disabled={!canMute || busy} onClick={() => void command('set_mute', player.muted !== true)}>{player.muted ? t('adminUnmute') : t('adminMute')}</Button></div>
+  </div>;
+}
+
+function ExternalBindingPanel({ t, ctrl }: { t: AdminT; ctrl: YuzuControllerActions }) {
+  const [code, setCode] = useState<ExternalBindingCode | null>(null);
+  const [busy, setBusy] = useState(false);
+  const issue = async () => {
+    setBusy(true);
+    try { setCode(await ctrl.issueExternalBindingCode()); } catch (error) { toast.error(error instanceof Error ? error.message : String(error)); } finally { setBusy(false); }
+  };
+  return <Card className="border-border bg-card"><CardContent className="flex flex-col gap-2 p-3"><p className="text-[15px] font-semibold">{t('adminExternalBinding')}</p><p className="text-sm text-muted-foreground">{t('adminExternalBindingHint')}</p><Button variant="outline" disabled={busy} onClick={() => void issue()}>{busy && <Spinner className="mr-2 h-4 w-4" />}{t('adminIssueBindingCode')}</Button>{code && <><p className="break-all rounded-lg bg-muted p-3 font-mono text-lg">{code.code}</p><p className="text-xs text-muted-foreground">{t('adminCodeExpires', { time: formatTime(code.expires_at) })}</p><CopySecretButton t={t} value={code.code} /></>}</CardContent></Card>;
 }
 
 function CredentialNameEditor({ t, name, label, draftKey, save }: {
@@ -111,13 +347,14 @@ function CredentialNameEditor({ t, name, label, draftKey, save }: {
 }) {
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [value, setValue] = useAdminDraft(draftKey, name);
+  const [value, setValue, clearValue] = useAdminDraft(draftKey, name);
   const formId = `credential-name-${draftKey}`;
   const submit = async () => {
     if (saving || !value.trim()) return;
     setSaving(true);
     try {
       await save(value.trim());
+      clearValue();
       setOpen(false);
       toast.success(t('adminSaveSuccess'));
     } catch (error) {
@@ -151,7 +388,7 @@ function CredentialNameEditor({ t, name, label, draftKey, save }: {
 
 const DEFAULT_POLICY: RoomPolicy = {
   max_queue: 50,
-  member_player_volume: true,
+  member_player_volume: false,
   radio_control: 'controller',
 };
 
@@ -185,8 +422,10 @@ interface RoomDraft {
   codePeriod: string;
   trustedRoles: string;
   maxQueue: string;
-  listenerLimit: string;
-  requesterLimit: string;
+  guestLimit: string;
+  memberLimit: string;
+  roomAdminLimit: string;
+  mediaAdminLimit: string;
   memberVolume: boolean;
   radioControl: 'controller' | 'requester';
 }
@@ -201,11 +440,11 @@ function draftFrom(room?: RoomSummary | null): RoomDraft {
     codePeriod: String(room?.guest_access?.code_period_seconds ?? 300),
     trustedRoles: (room?.guest_access?.trusted_roles ?? []).join(', '),
     maxQueue: policy.max_queue === undefined ? '' : String(policy.max_queue),
-    listenerLimit:
-      policy.queue_limits?.listener === undefined ? '' : String(policy.queue_limits.listener),
-    requesterLimit:
-      policy.queue_limits?.requester === undefined ? '' : String(policy.queue_limits.requester),
-    memberVolume: policy.member_player_volume !== false,
+    guestLimit: policy.queue_limits?.guest === undefined ? '' : String(policy.queue_limits.guest),
+    memberLimit: policy.queue_limits?.member === undefined ? '' : String(policy.queue_limits.member),
+    roomAdminLimit: policy.queue_limits?.room_admin === undefined ? '' : String(policy.queue_limits.room_admin),
+    mediaAdminLimit: policy.queue_limits?.media_admin === undefined ? '' : String(policy.queue_limits.media_admin),
+    memberVolume: policy.member_player_volume === true,
     radioControl: policy.radio_control === 'requester' ? 'requester' : 'controller',
   };
 }
@@ -220,14 +459,10 @@ function buildInput(draft: RoomDraft, editing: boolean): CreateRoomInput & Updat
   const policy: RoomPolicy = {
     ...DEFAULT_POLICY,
     max_queue: optionalCount(draft.maxQueue),
-    queue_limits: {
-      ...(draft.listenerLimit.trim() === ''
-        ? {}
-        : { listener: optionalCount(draft.listenerLimit) ?? 0 }),
-      ...(draft.requesterLimit.trim() === ''
-        ? {}
-        : { requester: optionalCount(draft.requesterLimit) ?? 0 }),
-    },
+    queue_limits: Object.fromEntries([
+      ['guest', draft.guestLimit], ['member', draft.memberLimit],
+      ['room_admin', draft.roomAdminLimit], ['media_admin', draft.mediaAdminLimit],
+    ].filter(([, value]) => value.trim() !== '').map(([role, value]) => [role, optionalCount(value) ?? 0])),
     member_player_volume: draft.memberVolume,
     radio_control: draft.radioControl,
   };
@@ -261,7 +496,7 @@ function RoomEditor({
   onSaved: () => Promise<void>;
 }) {
   const editing = room !== null;
-  const [draft, setDraft] = useAdminDraft<RoomDraft>(`room:${room?.id ?? 'new'}`, draftFrom(room));
+  const [draft, setDraft, clearDraft] = useAdminDraft<RoomDraft>(`room:${room?.id ?? 'new'}`, draftFrom(room));
   const [saving, setSaving] = useState(false);
 
   const patch = (next: Partial<RoomDraft>) => setDraft((prev) => ({ ...prev, ...next }));
@@ -275,13 +510,19 @@ function RoomEditor({
     try {
       const input = buildInput(draft, editing);
       if (editing && room) {
-        input.policy = { ...policyOf(room), ...input.policy };
+        const currentPolicy = policyOf(room);
+        const queueLimits = { ...currentPolicy.queue_limits, ...input.policy?.queue_limits };
+        for (const [role, value] of [['guest', draft.guestLimit], ['member', draft.memberLimit], ['room_admin', draft.roomAdminLimit], ['media_admin', draft.mediaAdminLimit]]) {
+          if (value.trim() === '') delete queueLimits[role];
+        }
+        input.policy = { ...currentPolicy, ...input.policy, queue_limits: queueLimits };
         await ctrl.updateRoom(room.id, input);
         toast.success(t('adminUpdateSuccess'));
       } else {
         await ctrl.createRoom(input);
         toast.success(t('adminCreateSuccess'));
       }
+      clearDraft();
       await onSaved();
       onClose();
     } catch (error) {
@@ -375,22 +616,13 @@ function RoomEditor({
                   onChange={(e) => patch({ maxQueue: e.target.value })}
                 />
               </label>
-              <label className="flex flex-col gap-1.5">
-                <span className="text-xs font-medium text-muted-foreground">{t('adminRoleListener')}</span>
-                <Input
-                  inputMode="numeric"
-                  value={draft.listenerLimit}
-                  onChange={(e) => patch({ listenerLimit: e.target.value })}
-                />
-              </label>
-              <label className="flex flex-col gap-1.5">
-                <span className="text-xs font-medium text-muted-foreground">{t('adminRoleRequester')}</span>
-                <Input
-                  inputMode="numeric"
-                  value={draft.requesterLimit}
-                  onChange={(e) => patch({ requesterLimit: e.target.value })}
-                />
-              </label>
+              {([
+                ['guestLimit', 'adminRoleGuest'], ['memberLimit', 'adminRoleMember'],
+                ['roomAdminLimit', 'adminRoleRoomAdmin'], ['mediaAdminLimit', 'adminRoleMediaAdmin'],
+              ] as const).map(([field, label]) => <label key={field} className="flex flex-col gap-1.5">
+                <span className="text-xs font-medium text-muted-foreground">{t(label)}</span>
+                <Input inputMode="numeric" value={draft[field]} onChange={(e) => patch({ [field]: e.target.value })} />
+              </label>)}
               <label className="flex flex-col gap-1.5">
                 <span className="text-xs font-medium text-muted-foreground">{t('adminRadioControl')}</span>
                 <ResponsiveSelect
@@ -701,8 +933,8 @@ function MediaPanel({ t, ctrl }: { t: AdminT; ctrl: YuzuControllerActions }) {
   const [cache, setCache] = useState<CacheOverview | null>(null);
   const [loading, setLoading] = useState(false);
   const [uploading, setUploading] = useState(false);
-  const [title, setTitle] = useAdminDraft('media:title', '');
-  const [artist, setArtist] = useAdminDraft('media:artist', '');
+  const [title, setTitle, clearTitle] = useAdminDraft('media:title', '');
+  const [artist, setArtist, clearArtist] = useAdminDraft('media:artist', '');
   const [days, setDays] = useAdminDraft('media:days', '7');
   const fileRef = useRef<HTMLInputElement | null>(null);
 
@@ -728,6 +960,8 @@ function MediaPanel({ t, ctrl }: { t: AdminT; ctrl: YuzuControllerActions }) {
     setUploading(true);
     try {
       await ctrl.uploadMedia(file, { title: title.trim() || undefined, artist: artist.trim() || undefined });
+      clearTitle();
+      clearArtist();
       if (fileRef.current) fileRef.current.value = '';
       toast.success(t('adminUploadSuccess'));
       await refresh();
@@ -761,6 +995,7 @@ function MediaPanel({ t, ctrl }: { t: AdminT; ctrl: YuzuControllerActions }) {
 
   return (
     <div className="flex flex-col gap-3">
+      <ProvidersPanel t={t} ctrl={ctrl} />
       <Card className="border-border bg-card">
         <CardContent className="flex flex-col gap-3 p-3">
           <p className="text-[15px] font-semibold text-foreground">{t('adminUpload')}</p>
@@ -806,6 +1041,10 @@ function MediaPanel({ t, ctrl }: { t: AdminT; ctrl: YuzuControllerActions }) {
               </Button>
             </div>
           </CardContent>
+          <div className="flex max-h-80 flex-col gap-2 overflow-y-auto px-3 pb-3">
+            {cache.entries.length === 0 && <p className="text-sm text-muted-foreground">{t('adminCacheEmpty')}</p>}
+            {cache.entries.map((entry) => <div key={entry.track_ref} className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-lg bg-muted/40 p-2"><div className="min-w-0 flex-1"><p className="break-all text-sm font-medium">{entry.track_ref}</p><p className="text-xs text-muted-foreground">{formatBytes(entry.size_bytes)} · {entry.bitrate_kbps} kbps · {t('adminCacheLastAccess', { time: formatTime(entry.last_accessed_at) })}</p></div><ConfirmActionButton t={t} label={entry.track_ref} action={async () => { await ctrl.evictCache(entry.track_ref); toast.success(t('adminCacheEvicted')); await refresh(); }}><Trash2 className="h-4 w-4" />{t('adminEvict')}</ConfirmActionButton></div>)}
+          </div>
         </Card>
       )}
 
@@ -829,9 +1068,7 @@ function MediaPanel({ t, ctrl }: { t: AdminT; ctrl: YuzuControllerActions }) {
                   {item.artist || '—'} · {formatBytes(item.size_bytes)}
                 </p>
               </div>
-              <Button variant="outline" size="sm" className="text-destructive" onClick={() => void remove(item.track_ref)}>
-                <Trash2 className="h-4 w-4" />
-              </Button>
+              <ConfirmActionButton t={t} label={item.title} action={() => remove(item.track_ref)}><Trash2 className="h-4 w-4" /></ConfirmActionButton>
             </CardContent>
           </Card>
         ))
@@ -908,9 +1145,7 @@ function PlaylistsPanel({ t, ctrl }: { t: AdminT; ctrl: YuzuControllerActions })
                 <Button variant="outline" size="sm" onClick={() => void togglePin(item)}>
                   {item.pinned ? t('adminUnpin') : t('adminPin')}
                 </Button>
-                <Button variant="outline" size="sm" className="text-destructive" onClick={() => void remove(item)}>
-                  <Trash2 className="h-4 w-4" />
-                </Button>
+                <ConfirmActionButton t={t} label={item.name} action={() => remove(item)}><Trash2 className="h-4 w-4" /></ConfirmActionButton>
               </div>
             </CardContent>
           </Card>
@@ -924,12 +1159,12 @@ function PlayersPanel({ t, ctrl, rooms }: { t: AdminT; ctrl: YuzuControllerActio
   const [players, setPlayers] = useState<PlayerInfo[]>([]);
   const [loading, setLoading] = useState(false);
   const [creating, setCreating] = useState(false);
-  const [playerId, setPlayerId] = useAdminDraft('player:id', '');
-  const [playerName, setPlayerName] = useAdminDraft('player:name', '');
+  const [playerId, setPlayerId, clearPlayerId] = useAdminDraft('player:id', '');
+  const [playerName, setPlayerName, clearPlayerName] = useAdminDraft('player:name', '');
   const [roomId, setRoomId] = useAdminDraft('player:room', rooms[0]?.id ?? '');
   const [roomPlayers, setRoomPlayers] = useState<RoomPlayerInfo[]>([]);
   const [output, setOutput] = useState<RoomOutput | null>(null);
-  const [volume, setVolume] = useAdminDraft(`player:volume:${roomId}`, String(output?.volume ?? 80));
+  const [volume, setVolume, clearVolume] = useAdminDraft(`player:volume:${roomId}`, String(output?.volume ?? 80));
   const [secret, setSecret] = useState<{ label: string; key: string } | null>(null);
 
   const refresh = useCallback(async () => {
@@ -967,6 +1202,8 @@ function PlayersPanel({ t, ctrl, rooms }: { t: AdminT; ctrl: YuzuControllerActio
     try {
       const result = await ctrl.createPlayer(playerId.trim(), playerName.trim());
       setSecret({ label: result.player.name, key: result.key });
+      clearPlayerId();
+      clearPlayerName();
       await refresh();
     } catch (error) {
       toast.error(error instanceof Error ? error.message : String(error));
@@ -1032,6 +1269,7 @@ function PlayersPanel({ t, ctrl, rooms }: { t: AdminT; ctrl: YuzuControllerActio
       await ctrl.setRoomOutput(roomId, Number.isFinite(parsed) ? Math.max(0, Math.min(100, Math.round(parsed))) : 100);
       toast.success(t('adminOutputSaved'));
       await loadRoom();
+      clearVolume();
     } catch (error) {
       toast.error(error instanceof Error ? error.message : String(error));
     }
@@ -1059,6 +1297,7 @@ function PlayersPanel({ t, ctrl, rooms }: { t: AdminT; ctrl: YuzuControllerActio
             <p className="text-[13px] font-medium text-foreground">{t('adminPlayerKey', { name: secret.label })}</p>
             <p className="break-all rounded-lg bg-muted px-3 py-2 font-mono text-[12px] text-foreground">{secret.key}</p>
             <p className="text-[12px] text-muted-foreground">{t('adminSecretHint')}</p>
+            <CopySecretButton t={t} value={secret.key} />
           </CardContent>
         </Card>
       )}
@@ -1080,13 +1319,10 @@ function PlayersPanel({ t, ctrl, rooms }: { t: AdminT; ctrl: YuzuControllerActio
               </div>
               <div className="flex flex-wrap gap-2">
                 <CredentialNameEditor t={t} name={player.name} label={t('adminPlayerName')} draftKey={`player:${player.id}:name`} save={async (name) => { await ctrl.updatePlayer(player.id, { name }); await refresh(); }} />
-                <Button variant="outline" size="sm" onClick={() => void rotate(player)}>
-                  {t('adminRotateKey')}
-                </Button>
-                <Button variant="outline" size="sm" className="text-destructive" aria-label={t('adminDelete')} title={t('adminDelete')} onClick={() => void remove(player)}>
-                  <Trash2 className="h-4 w-4" />
-                </Button>
+                <ConfirmActionButton t={t} label={player.name} rotate action={() => rotate(player)}>{t('adminRotateKey')}</ConfirmActionButton>
+                <ConfirmActionButton t={t} label={player.name} action={() => remove(player)}><Trash2 className="h-4 w-4" /></ConfirmActionButton>
               </div>
+              <PlayerTelemetry t={t} ctrl={ctrl} player={player} refresh={refresh} />
           </div>
         ))}
         </GroupedList>
@@ -1144,16 +1380,16 @@ function IntegrationsPanel({ t, ctrl }: { t: AdminT; ctrl: YuzuControllerActions
   const [items, setItems] = useState<IntegrationInfo[]>([]);
   const [loading, setLoading] = useState(false);
   const [creating, setCreating] = useState(false);
-  const [integrationId, setIntegrationId] = useAdminDraft('integration:id', '');
-  const [integrationName, setIntegrationName] = useAdminDraft('integration:name', '');
+  const [integrationId, setIntegrationId, clearIntegrationId] = useAdminDraft('integration:id', '');
+  const [integrationName, setIntegrationName, clearIntegrationName] = useAdminDraft('integration:name', '');
   const [secret, setSecret] = useState<{ label: string; token: string } | null>(null);
   const [selected, setSelected] = useAdminDraft('integration:selected', '');
   const [scopes, setScopes] = useState<IntegrationScopeBindingInfo[]>([]);
   const [subjects, setSubjects] = useState<IntegrationSubjectLinkInfo[]>([]);
-  const [scopeDraft, setScopeDraft] = useAdminDraft(`integration:${selected}:scope`, {
+  const [scopeDraft, setScopeDraft, clearScopeDraft] = useAdminDraft(`integration:${selected}:scope`, {
     adapter_id: '', scope_type: '', scope_id: '', room_id: '',
   });
-  const [subjectDraft, setSubjectDraft] = useAdminDraft(`integration:${selected}:subject`, {
+  const [subjectDraft, setSubjectDraft, clearSubjectDraft] = useAdminDraft(`integration:${selected}:subject`, {
     adapter_id: '', scope_type: '', scope_id: '', subject_id: '', principal_id: '',
   });
 
@@ -1195,6 +1431,8 @@ function IntegrationsPanel({ t, ctrl }: { t: AdminT; ctrl: YuzuControllerActions
     try {
       const result = await ctrl.createIntegration(integrationId.trim(), integrationName.trim());
       setSecret({ label: result.integration.name, token: result.token });
+      clearIntegrationId();
+      clearIntegrationName();
       await refresh();
     } catch (error) {
       toast.error(error instanceof Error ? error.message : String(error));
@@ -1226,6 +1464,7 @@ function IntegrationsPanel({ t, ctrl }: { t: AdminT; ctrl: YuzuControllerActions
     if (!selected || !scopeDraft.adapter_id || !scopeDraft.scope_type || !scopeDraft.scope_id || !scopeDraft.room_id) return;
     try {
       await ctrl.bindIntegrationScope(selected, scopeDraft);
+      clearScopeDraft();
       await loadBindings();
     } catch (error) {
       toast.error(error instanceof Error ? error.message : String(error));
@@ -1250,6 +1489,7 @@ function IntegrationsPanel({ t, ctrl }: { t: AdminT; ctrl: YuzuControllerActions
     if (!selected || !subjectDraft.adapter_id || !subjectDraft.scope_type || !subjectDraft.scope_id || !subjectDraft.subject_id || !subjectDraft.principal_id) return;
     try {
       await ctrl.linkIntegrationSubject(selected, subjectDraft);
+      clearSubjectDraft();
       await loadBindings();
     } catch (error) {
       toast.error(error instanceof Error ? error.message : String(error));
@@ -1293,6 +1533,7 @@ function IntegrationsPanel({ t, ctrl }: { t: AdminT; ctrl: YuzuControllerActions
             <p className="text-[13px] font-medium text-foreground">{t('adminToken', { name: secret.label })}</p>
             <p className="break-all rounded-lg bg-muted px-3 py-2 font-mono text-[12px] text-foreground">{secret.token}</p>
             <p className="text-[12px] text-muted-foreground">{t('adminSecretHint')}</p>
+            <CopySecretButton t={t} value={secret.token} />
           </CardContent>
         </Card>
       )}
@@ -1316,15 +1557,11 @@ function IntegrationsPanel({ t, ctrl }: { t: AdminT; ctrl: YuzuControllerActions
               </div>
               <div className="flex flex-wrap gap-2">
                 <CredentialNameEditor t={t} name={item.name} label={t('adminIntegrationName')} draftKey={`integration:${item.id}:name`} save={async (name) => { await ctrl.updateIntegration(item.id, { name }); await refresh(); }} />
-                <Button variant="outline" size="sm" onClick={() => void rotate(item)}>
-                  {t('adminRotateToken')}
-                </Button>
+                <ConfirmActionButton t={t} label={item.name} rotate action={() => rotate(item)}>{t('adminRotateToken')}</ConfirmActionButton>
                 <Button variant="outline" size="sm" onClick={() => setSelected(item.id === selected ? '' : item.id)}>
                   {item.id === selected ? t('adminClose') : t('adminManageBindings')}
                 </Button>
-                <Button variant="outline" size="sm" className="text-destructive" aria-label={t('adminDelete')} title={t('adminDelete')} onClick={() => void remove(item)}>
-                  <Trash2 className="h-4 w-4" />
-                </Button>
+                <ConfirmActionButton t={t} label={item.name} action={() => remove(item)}><Trash2 className="h-4 w-4" /></ConfirmActionButton>
               </div>
           </div>
         ))}
@@ -1388,7 +1625,7 @@ export function YuzuAdminPage({ t, useState: useControllerState, useHydrated, co
   const settings = useStore();
   const hydrated = useHydrated();
   return (
-    <AdminDraftContext.Provider value={{ serverUrl: state.serverUrl, formDrafts: settings.formDrafts ?? {}, setFormDraft: actions.setFormDraft }}>
+    <AdminDraftContext.Provider value={{ serverUrl: state.serverUrl, formDrafts: settings.formDrafts ?? {}, setFormDraft: actions.setFormDraft, clearFormDraft: actions.clearFormDraft }}>
       <fieldset disabled={!hydrated} className="contents">
         <AdminPage key={state.serverUrl} t={t} ctrl={ctrl} state={state} />
       </fieldset>
@@ -1401,8 +1638,8 @@ function AdminPage({ t, ctrl, state }: { t: AdminT; ctrl: YuzuControllerActions;
   const canManageMedia = Boolean(state.identity?.roles.includes('media_admin'));
   const isAdmin = canManageRooms || canManageMedia;
 
-  const [loginName, setLoginName] = useAdminDraft('login:name', state.identity?.name ?? '');
-  const [loginPassword, setLoginPassword] = useAdminDraft('login:password', '');
+  const [loginName, setLoginName, clearLoginName] = useAdminDraft('login:name', state.identity?.name ?? '');
+  const [loginPassword, setLoginPassword] = useState('');
   const [loggingIn, setLoggingIn] = useState(false);
   const [oidcConfig, setOidcConfig] = useState<OidcConfig | null>(null);
   const [oidcLoading, setOidcLoading] = useState(false);
@@ -1502,6 +1739,8 @@ function AdminPage({ t, ctrl, state }: { t: AdminT; ctrl: YuzuControllerActions;
     setLoggingIn(true);
     try {
       await ctrl.loginAdmin(loginName, loginPassword);
+      clearLoginName();
+      setLoginPassword('');
       toast.success(t('adminLoginSuccess'));
       await loadRooms();
     } catch (error) {
@@ -1590,6 +1829,8 @@ function AdminPage({ t, ctrl, state }: { t: AdminT; ctrl: YuzuControllerActions;
           )}
         </CardContent>
       </Card>
+
+      {state.identity?.kind === 'oidc' && <ExternalBindingPanel t={t} ctrl={ctrl} />}
 
       {!isAdmin ? (
         <Card className="border-border bg-card">
@@ -1838,6 +2079,7 @@ function AdminPage({ t, ctrl, state }: { t: AdminT; ctrl: YuzuControllerActions;
                   </p>
                   <p className="text-xs text-muted-foreground">
                     {t('adminCodeExpires', { time: formatTime(accessCode.expires_at) })}
+                    <CopySecretButton t={t} value={accessCode.code} />
                   </p>
                 </>
               ) : (

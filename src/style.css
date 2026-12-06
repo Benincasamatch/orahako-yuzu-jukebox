@@ -3,9 +3,16 @@
   bottom: calc(var(--mobile-bottom-nav-height, 0px) + var(--safe-area-inset-bottom, 0px) + 0.75rem);
 }
 
+.yuzu-mini-player-sidebar {
+  display: none;
+}
+
 @media (min-width: 768px) {
   .yuzu-mini-player-bar {
-    bottom: 1rem;
+    display: none;
+  }
+  .yuzu-mini-player-sidebar {
+    display: block;
   }
 }
 

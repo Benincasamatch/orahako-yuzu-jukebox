@@ -3,6 +3,8 @@ import type {
   AccountPlaylist,
   ArtistProfile,
   CacheOverview,
+  CredentialResult,
+  ExternalBindingCode,
   HotTrack,
   IntegrationCredentialResult,
   IntegrationInfo,
@@ -10,11 +12,15 @@ import type {
   IntegrationSubjectLinkInfo,
   LocalMediaInfo,
   PlayerCredentialResult,
+  PlayerCommandOp,
+  PlayerCommandResult,
   PlayerInfo,
   PlaylistDetail,
   PlaylistInfo,
   PlaylistItem,
   ProviderInfo,
+  QrLoginPollResult,
+  QrLoginStartResult,
   RoomOutput,
   RoomPlayerInfo,
   SearchCategory,
@@ -37,10 +43,16 @@ interface ErrorBody {
 export class YuzuLibraryApi {
   private readonly getBaseUrl: () => string;
   private readonly getToken: () => string;
+  private onUnauthorized?: (token: string) => void;
 
-  constructor(getBaseUrl: () => string, getToken: () => string) {
+  constructor(getBaseUrl: () => string, getToken: () => string, options: { onUnauthorized?: (token: string) => void } = {}) {
     this.getBaseUrl = getBaseUrl;
     this.getToken = getToken;
+    this.onUnauthorized = options.onUnauthorized;
+  }
+
+  setUnauthorizedHandler(handler: (token: string) => void): void {
+    this.onUnauthorized = handler;
   }
 
   private async request<T>(
@@ -68,9 +80,10 @@ export class YuzuLibraryApi {
       body: payload,
       redirect: 'follow',
     });
+    if (response.status === 401 && token) this.onUnauthorized?.(token);
     const text = await response.text();
     if (!response.ok) {
-      let code = 'internal';
+      let code = response.status === 401 ? 'unauthorized' : 'internal';
       let message = `HTTP ${response.status}`;
       try {
         const parsed = JSON.parse(text) as ErrorBody;
@@ -97,6 +110,22 @@ export class YuzuLibraryApi {
   async providers(): Promise<ProviderInfo[]> {
     const raw = await this.request<{ providers?: ProviderInfo[] | null }>('GET', '/api/v1/providers');
     return (raw.providers ?? []).map((item) => ({ ...item, name: item.name || item.id }));
+  }
+
+  async setCredential(providerId: string, payload: string): Promise<CredentialResult> {
+    return this.request('POST', `/api/v1/providers/${encodeURIComponent(providerId)}/credential`, { payload });
+  }
+
+  async qrLoginStart(providerId: string): Promise<QrLoginStartResult> {
+    return this.request('POST', `/api/v1/providers/${encodeURIComponent(providerId)}/qrlogin`);
+  }
+
+  async qrLoginPoll(providerId: string, key: string): Promise<QrLoginPollResult> {
+    return this.request('GET', `/api/v1/providers/${encodeURIComponent(providerId)}/qrlogin/${encodeURIComponent(key)}`);
+  }
+
+  async issueExternalBindingCode(): Promise<ExternalBindingCode> {
+    return this.request('POST', '/api/v1/auth/external-binding-codes');
   }
 
   async searchCategory(provider: string, q: string, category: SearchCategory, options: { offset?: number; limit?: number } = {}): Promise<SearchEntity[]> {
@@ -237,31 +266,29 @@ export class YuzuLibraryApi {
 
   async radioTracks(source: string, options?: { offset?: number; limit?: number }): Promise<SearchTrackItem[]> {
     if (options) {
-      const query = new URLSearchParams({ source, offset: String(options.offset ?? 0), limit: String(options.limit ?? 50) });
+      const query = new URLSearchParams({ source, offset: String(options.offset ?? 0), limit: String(Math.min(options.limit ?? 50, 100)) });
       const page = await this.request<{ tracks?: SearchTrackItem[] | null }>('GET', `/api/v1/radio/tracks?${query}`);
       return page.tracks ?? [];
     }
     const tracks: SearchTrackItem[] = [];
     let total: number | null = null;
     do {
-      const query = new URLSearchParams({ source, offset: String(tracks.length), limit: '200' });
+      const query = new URLSearchParams({ source, offset: String(tracks.length), limit: '100' });
       const page = await this.request<{ tracks: SearchTrackItem[] | null; total: number | null }>('GET', `/api/v1/radio/tracks?${query}`);
       const items = page.tracks ?? [];
       tracks.push(...items);
       total = page.total ?? null;
-      if (items.length === 0 || (total === null && items.length < 200)) break;
+      if (items.length === 0 || (total === null && items.length < 100)) break;
     } while (total === null || tracks.length < total);
     return tracks;
   }
 
-  async syncPlaylist(id: string): Promise<PlaylistInfo> {
-    const raw = await this.request<{ playlist: PlaylistInfo }>('POST', `/api/v1/playlists/${encodeURIComponent(id)}/sync`);
-    return raw.playlist;
+  async syncPlaylist(id: string): Promise<{ synced: number }> {
+    return this.request('POST', `/api/v1/playlists/${encodeURIComponent(id)}/sync`);
   }
 
-  async detachPlaylist(id: string): Promise<PlaylistInfo> {
-    const raw = await this.request<{ playlist: PlaylistInfo }>('POST', `/api/v1/playlists/${encodeURIComponent(id)}/detach`);
-    return raw.playlist;
+  async detachPlaylist(id: string): Promise<{ detached: string }> {
+    return this.request('POST', `/api/v1/playlists/${encodeURIComponent(id)}/detach`);
   }
 
   async accountPlaylists(provider: string): Promise<AccountPlaylist[]> {
@@ -355,6 +382,10 @@ export class YuzuLibraryApi {
 
   async deletePlayer(id: string): Promise<void> {
     await this.request('DELETE', `/api/v1/players/${encodeURIComponent(id)}`);
+  }
+
+  async playerCommand(id: string, op: PlayerCommandOp, value: number | boolean): Promise<PlayerCommandResult> {
+    return this.request('POST', `/api/v1/players/${encodeURIComponent(id)}/command`, { op, value });
   }
 
   async roomPlayers(roomId: string): Promise<RoomPlayerInfo[]> {

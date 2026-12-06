@@ -22,11 +22,11 @@ const manifest = validatePluginManifest(manifestJson);
 export default definePlugin({
   manifest,
   inject: ['ui', 'slots', 'settings', 'router', 'i18n', 'storage', 'http'] as const,
-  optionalInject: ['overview'] as const,
+  optionalInject: ['overview', 'native', 'appearance', 'haptics'] as const,
   apply(
     ctx: ScopedPluginContext<
       readonly ['ui', 'slots', 'settings', 'router', 'i18n', 'storage', 'http'],
-      readonly ['overview']
+      readonly ['overview', 'native', 'appearance', 'haptics']
     >,
   ) {
     if (manifest.apiVersion !== PLUGIN_API_VERSION) {
@@ -37,18 +37,49 @@ export default definePlugin({
     ctx.effect(() => () => store.dispose());
 
     const api = new YuzuHttpApi(ctx.http, () => store.source.getSnapshot().serverUrl);
-    const controller = new YuzuController(store, api);
+    const controller = new YuzuController(store, api, (key) => ctx.i18n.t(key));
     ctx.effect(() => () => controller.dispose());
+
+    const withActivity = async <T,>(key: string, work: () => Promise<T>): Promise<T> => {
+      const task = ctx.http.activity.beginTask({ label: ctx.i18n.t(key), total: 1 });
+      try {
+        const result = await work();
+        task.report('ok');
+        return result;
+      } catch (error) {
+        task.report('error');
+        throw error;
+      }
+    };
+    const withFeedback = async <T,>(work: () => Promise<T>): Promise<T> => {
+      try {
+        const result = await work();
+        ctx.haptics?.perform('confirm');
+        return result;
+      } catch (error) {
+        ctx.haptics?.perform('reject');
+        throw error;
+      }
+    };
+    ctx.effect(() => {
+      const syncRoute = () => {
+        const route = ctx.router.current.getSnapshot();
+        controller.setOnJukeboxPage(route.route === 'yuzu-jukebox' ||
+          (route.pluginId === manifest.id && route.pageId === 'index'));
+      };
+      syncRoute();
+      return ctx.router.current.subscribe(syncRoute);
+    });
 
     const ctrlActions: YuzuControllerActions = {
       connectAndJoin: (opts) => controller.connectAndJoin(opts),
       disconnect: () => controller.disconnect(),
       logout: () => controller.logout(),
       refreshRooms: () => controller.refreshRooms(),
-      joinRoom: (roomId, password) => controller.joinRoom(roomId, password),
+      joinRoom: (roomId, password) => withFeedback(() => controller.joinRoom(roomId, password)),
       getRoomPassword: (roomId, serverUrl) => controller.getRoomPassword(roomId, serverUrl),
       leaveRoom: () => controller.leaveRoom(),
-      searchTracks: (q, provider, options) => controller.searchTracks(q, provider, options),
+      searchTracks: (q, provider, options) => withActivity('search', () => controller.searchTracks(q, provider, options)),
       getOidcConfig: () => controller.getOidcConfig(),
       startOidcDeviceFlow: (cfg) => controller.startOidcDeviceFlow(cfg),
       completeOidcDeviceFlow: (auth, opts) => controller.completeOidcDeviceFlow(auth, opts),
@@ -83,7 +114,7 @@ export default definePlugin({
       listAccountPlaylists: (provider) => controller.listAccountPlaylists(provider),
       addAccountPlaylistTrack: (provider, playlistId, trackId) =>
         controller.addAccountPlaylistTrack(provider, playlistId, trackId),
-      searchCategory: (provider, q, category, options) => controller.searchCategory(provider, q, category, options),
+      searchCategory: (provider, q, category, options) => withActivity('search', () => controller.searchCategory(provider, q, category, options)),
       searchEntityTracks: (provider, category, id, options) => controller.searchEntityTracks(provider, category, id, options),
       searchEntityAlbums: (provider, artistId, options) => controller.searchEntityAlbums(provider, artistId, options),
       artistProfile: (name, opts) => controller.artistProfile(name, opts),
@@ -93,10 +124,17 @@ export default definePlugin({
       likeTrack: (trackRef) => controller.likeTrack(trackRef),
       likeCheck: (trackRef) => controller.likeCheck(trackRef),
       listMedia: () => controller.listMedia(),
-      uploadMedia: (file, meta) => controller.uploadMedia(file, meta),
+      uploadMedia: (file, meta) => withActivity('adminMediaUpload', () => controller.uploadMedia(file, meta)),
       deleteMedia: (trackRef) => controller.deleteMedia(trackRef),
       cacheOverview: () => controller.cacheOverview(),
       pruneCache: (unusedDays) => controller.pruneCache(unusedDays),
+      evictCache: (trackRef) => controller.evictCache(trackRef),
+      listProviders: () => controller.listProviders(),
+      setCredential: (providerId, payload) => controller.setCredential(providerId, payload),
+      qrLoginStart: (providerId) => controller.qrLoginStart(providerId),
+      qrLoginPoll: (providerId, key) => controller.qrLoginPoll(providerId, key),
+      playerCommand: (id, op, value) => controller.playerCommand(id, op, value),
+      issueExternalBindingCode: () => controller.issueExternalBindingCode(),
       listPlayers: () => controller.listPlayers(),
       createPlayer: (id, name) => controller.createPlayer(id, name),
       updatePlayer: (id, patch) => controller.updatePlayer(id, patch),
@@ -118,8 +156,8 @@ export default definePlugin({
       unbindIntegrationScope: (id, binding) => controller.unbindIntegrationScope(id, binding),
       linkIntegrationSubject: (id, link) => controller.linkIntegrationSubject(id, link),
       unlinkIntegrationSubject: (id, link) => controller.unlinkIntegrationSubject(id, link),
-      addTrack: (trackRef) => controller.addTrack(trackRef),
-      addTracks: (trackRefs) => controller.addTracks(trackRefs),
+      addTrack: (trackRef) => withFeedback(() => controller.addTrack(trackRef)),
+      addTracks: (trackRefs) => withFeedback(() => controller.addTracks(trackRefs)),
       removeQueueEntry: (entryId) => controller.removeQueueEntry(entryId),
       moveQueueEntry: (entryId, toIndex) => controller.moveQueueEntry(entryId, toIndex),
       clearQueue: () => controller.clearQueue(),
@@ -129,13 +167,15 @@ export default definePlugin({
       seekRoom: (positionMs) => controller.seekRoom(positionMs),
       startRadio: (source, opts) => controller.startRadio(source, opts),
       stopRadio: () => controller.stopRadio(),
-      togglePersonalPause: () => controller.togglePersonalPause(),
+      togglePersonalPause: () => {
+        controller.togglePersonalPause();
+        ctx.haptics?.perform(controller.getStateObservable().getSnapshot().personalPaused ? 'toggleOff' : 'toggleOn');
+      },
       resumeAfterGesture: () => controller.resumeAfterGesture(),
       setVolume: (v) => controller.setVolume(v),
       setMuted: (m) => controller.setMuted(m),
       setAutoListen: (enabled) => controller.setAutoListen(enabled),
       setShowMiniPlayer: (enabled) => controller.setShowMiniPlayer(enabled),
-      setOnJukeboxPage: (active) => controller.setOnJukeboxPage(active),
       setSettingsModalOpen: (open) => controller.setSettingsModalOpen(open),
       clearError: () => controller.clearError(),
       getDisplayPositionMs: () => controller.getDisplayPositionMs(),
@@ -166,7 +206,7 @@ export default definePlugin({
           requiresProvider: false,
           mobileHeader: 'compact',
           dictionary: yuzuDictionary,
-          store: yuzuStore,
+          store,
           pullRefresh: {
             onRefresh: () => controller.refreshRooms(),
           },
@@ -186,10 +226,11 @@ export default definePlugin({
           id: 'admin',
           route: 'yuzu-jukebox-admin',
           titleKey: 'adminTitle',
+          parent: 'index',
           requiresProvider: false,
           mobileHeader: 'compact',
           dictionary: yuzuDictionary,
-          store: yuzuStore,
+          store,
           inject: () => ({
             hooks: { state: stateObservable, hydrated: store.hydrated },
             controller: ctrlActions,
@@ -219,10 +260,13 @@ export default definePlugin({
           icon: Disc3,
           order: 85,
           dictionary: yuzuDictionary,
-          store: yuzuStore,
+          store,
           inject: () => ({
             hooks: { state: stateObservable, hydrated: store.hydrated },
             controller: ctrlActions,
+            appearance: ctx.appearance,
+            isNative: ctx.native?.isNative ?? false,
+            requestBatteryOptimizationExemption: () => ctx.native!.requestBatteryOptimizationExemption(),
           }),
         },
         YuzuSettingsCategory,
@@ -235,11 +279,31 @@ export default definePlugin({
           {
             slot: 'shell.overlay',
             dictionary: yuzuDictionary,
-            store: yuzuStore,
+            store,
             inject: () => ({
               hooks: { state: stateObservable },
               controller: ctrlActions,
               onOpenPage: openJukeboxPage,
+              placement: 'overlay' as const,
+            }),
+          },
+          YuzuMiniPlayerOverlay,
+        ),
+      ),
+    );
+
+    ctx.effect(() =>
+      ctx.slots.inject('shell.sidebar.footer', () =>
+        ctx.slots.register(
+          {
+            slot: 'shell.sidebar.footer',
+            dictionary: yuzuDictionary,
+            store,
+            inject: () => ({
+              hooks: { state: stateObservable },
+              controller: ctrlActions,
+              onOpenPage: openJukeboxPage,
+              placement: 'sidebar' as const,
             }),
           },
           YuzuMiniPlayerOverlay,
@@ -255,6 +319,8 @@ export default definePlugin({
           {
             id: 'yuzu-jukebox-now-playing',
             title: 'Yuzu Jukebox',
+            icon: Disc3,
+            defaultVisible: true,
             region: 'content',
             order: 60,
             dictionary: yuzuDictionary,

@@ -15,10 +15,16 @@ export class RoomJoinSnapshot {
   private listeners: Listener[] = [];
   private radio: RadioState | null = null;
   private readonly received = new Set<Exclude<RoomSnapshot['type'], 'queue.patch'>>();
-  private readonly completion = Promise.withResolvers<void>();
-  readonly ready = this.completion.promise;
+  private finish!: () => void;
+  private cancel!: (error: Error) => void;
+  readonly ready: Promise<void>;
+  readonly cancelled: Promise<never>;
 
   constructor() {
+    const completion = new Promise<void>((resolve) => { this.finish = resolve; });
+    this.cancelled = new Promise<never>((_, reject) => { this.cancel = reject; });
+    this.ready = Promise.race([completion, this.cancelled]);
+    void this.ready.catch(() => {});
     this.queueReplica.beginJoin();
   }
 
@@ -52,10 +58,10 @@ export class RoomJoinSnapshot {
         break;
     }
     this.received.add(snapshot.type);
-    if (this.received.size === 4) this.completion.resolve();
+    if (this.received.size === 4) this.finish();
   }
 
   abort(error: Error): void {
-    this.completion.reject(error);
+    this.cancel(error);
   }
 }
