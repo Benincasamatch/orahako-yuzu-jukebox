@@ -1,3 +1,4 @@
+import type { HttpMethod, PluginHttpService } from '@orahako/sdk';
 import { resolveHttpUrl } from '../config.ts';
 import type {
   CreateRoomInput,
@@ -12,8 +13,6 @@ import type {
 } from '../protocol/types';
 import { YuzuError } from '../protocol/types.ts';
 
-type HttpMethod = 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
-
 interface ErrorBody {
   code?: string;
   message?: string;
@@ -21,17 +20,24 @@ interface ErrorBody {
 }
 
 /**
- * Room administration uses the platform's CORS-enabled HTTP API directly.
- * The plugin HTTP service only types GET/POST, while room updates require
- * PATCH and deletes require DELETE. The Yuzu server explicitly allows
- * PATCH/DELETE from the WebView origin (https://localhost).
+ * Room administration goes through `ctx.http.send` with the `direct`
+ * transport. The SDK supports every HTTP method, and the Yuzu server
+ * explicitly allows the WebView origin (https://localhost), so PATCH and
+ * DELETE reach the configured server without the host proxy.
  */
 export class YuzuAdminApi {
+  private readonly http: Pick<PluginHttpService, 'send'>;
   private readonly getBaseUrl: () => string;
   private readonly getToken: () => string;
   private onUnauthorized?: (token: string) => void;
 
-  constructor(getBaseUrl: () => string, getToken: () => string, options: { onUnauthorized?: (token: string) => void } = {}) {
+  constructor(
+    http: Pick<PluginHttpService, 'send'>,
+    getBaseUrl: () => string,
+    getToken: () => string,
+    options: { onUnauthorized?: (token: string) => void } = {},
+  ) {
+    this.http = http;
     this.getBaseUrl = getBaseUrl;
     this.getToken = getToken;
     this.onUnauthorized = options.onUnauthorized;
@@ -55,16 +61,18 @@ export class YuzuAdminApi {
       headers['content-type'] = 'application/json';
     }
 
-    const response = await fetch(resolveHttpUrl(this.getBaseUrl(), path), {
+    const response = await this.http.send({
+      url: resolveHttpUrl(this.getBaseUrl(), path),
       method,
       headers,
       body: body === undefined ? undefined : JSON.stringify(body),
       redirect: 'follow',
+      transport: 'direct',
     });
     if (response.status === 401 && token) this.onUnauthorized?.(token);
     const text = await response.text();
 
-    if (!response.ok) {
+    if (response.status < 200 || response.status >= 300) {
       let code = response.status === 401 ? 'unauthorized' : 'internal';
       let message = `HTTP ${response.status}`;
       try {

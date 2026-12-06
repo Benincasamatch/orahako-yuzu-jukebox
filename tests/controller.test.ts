@@ -78,11 +78,7 @@ function fixture(context: TestContext, store = yuzuStore.create()) {
   installGlobal(context, 'MediaMetadata', TestMetadata);
   const requests: WireRequest[] = [];
   const sockets: TransportLike[] = [];
-  const revocations: Array<{ url: string; token: string }> = [];
-  context.mock.method(globalThis, 'fetch', async (input: string | URL | Request, init?: RequestInit) => {
-    revocations.push({ url: String(input), token: new Headers(init?.headers).get('authorization') ?? '' });
-    return new Response('{"ok":true}', { status: 200 });
-  });
+  const revocations: Array<{ url: string; token: string; transport: string }> = [];
   let receive: ((request: WireRequest, socket: TransportLike) => boolean) | undefined;
   let roomCapabilities = { controller: true };
   let httpStatus = 200;
@@ -127,6 +123,9 @@ function fixture(context: TestContext, store = yuzuStore.create()) {
     }
   });
   const http = { send: async (request: HttpRequest) => {
+    if (request.method === 'DELETE' && request.url.endsWith('/api/v1/auth/session')) {
+      revocations.push({ url: request.url, token: request.headers?.['authorization'] ?? '', transport: request.transport ?? '' });
+    }
     const data = httpStatus === 401 ? { code: 'unauthorized', message: 'expired' }
       : request.url.includes('/capabilities') ? roomCapabilities
       : request.url.includes('/lyrics') ? {} : [];
@@ -360,6 +359,7 @@ describe('controller lifecycle', () => {
     assert.equal(test.store.source.getSnapshot().adminPassword, '');
     await logout;
     assert.equal(test.revocations[0].token, 'Bearer session-token');
+    assert.equal(test.revocations[0].transport, 'direct');
     assert.match(test.revocations[0].url, /\/api\/v1\/auth\/session$/);
     assert.equal(test.requests.filter((request) => request.type === 'auth' && !request.data.session_token).length, 1);
   });
@@ -385,6 +385,7 @@ describe('controller lifecycle', () => {
     await assert.rejects(login, (error: unknown) => error instanceof DOMException && error.name === 'AbortError');
     assert.equal(test.store.source.getSnapshot().sessionToken, '');
     assert.equal(test.revocations[0].token, 'Bearer late-token');
+    assert.equal(test.revocations[0].transport, 'direct');
   });
   it('rejects active and queued room joins on dispose without opening another transport', async (context) => {
     const test = fixture(context);

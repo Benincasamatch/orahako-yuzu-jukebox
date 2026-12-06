@@ -1,3 +1,4 @@
+import type { PluginHttpService } from '@orahako/sdk';
 import type { OidcConfig, OidcDeviceAuthorization } from '../protocol/types.ts';
 import { YuzuError } from '../protocol/types.ts';
 
@@ -12,9 +13,21 @@ export interface OidcDiscoveryDocument {
 }
 
 export interface DeviceFlowPollOptions {
-  fetchFn?: typeof fetch;
   sleepFn?: (ms: number, signal?: AbortSignal) => Promise<void>;
   signal?: AbortSignal;
+}
+
+export type OidcHttp = Pick<PluginHttpService, 'send'>;
+
+async function readJsonBody<T>(res: { text(): Promise<string> }): Promise<Partial<T>> {
+  try {
+    const text = await res.text();
+    if (!text) return {};
+    const parsed: unknown = JSON.parse(text);
+    return parsed !== null && typeof parsed === 'object' ? (parsed as Partial<T>) : {};
+  } catch {
+    return {};
+  }
 }
 
 export const OIDC_DEVICE_SCOPES = 'openid profile urn:zitadel:iam:org:projects:roles';
@@ -38,14 +51,20 @@ function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
 
 export async function discoverOidcEndpoints(
   issuer: string,
-  fetchFn: typeof fetch = globalThis.fetch.bind(globalThis),
+  http: OidcHttp,
 ): Promise<OidcDiscoveryDocument> {
   const base = issuer.trim().replace(/\/+$/, '');
-  const res = await fetchFn(`${base}/.well-known/openid-configuration`);
-  if (!res.ok) {
+  const res = await http.send({
+    url: `${base}/.well-known/openid-configuration`,
+    method: 'GET',
+    headers: { accept: 'application/json' },
+    redirect: 'follow',
+    transport: 'direct',
+  });
+  if (res.status < 200 || res.status >= 300) {
     throw new YuzuError('provider_error', `OIDC discovery failed: HTTP ${res.status}`);
   }
-  const doc = (await res.json()) as Partial<OidcDiscoveryDocument>;
+  const doc = await readJsonBody<OidcDiscoveryDocument>(res);
   if (typeof doc.token_endpoint !== 'string' || !doc.token_endpoint) {
     throw new YuzuError('provider_error', 'OIDC discovery document is missing token_endpoint');
   }
@@ -60,32 +79,38 @@ export async function discoverOidcEndpoints(
 
 export async function startOidcDeviceAuthorization(
   cfg: OidcConfig,
-  fetchFn: typeof fetch = globalThis.fetch.bind(globalThis),
+  http: OidcHttp,
 ): Promise<OidcDeviceAuthorization> {
-  const discovery = await discoverOidcEndpoints(cfg.issuer, fetchFn);
+  const discovery = await discoverOidcEndpoints(cfg.issuer, http);
   const endpoint = discovery.device_authorization_endpoint!;
   const body = new URLSearchParams({
     client_id: cfg.client_id,
     scope: OIDC_DEVICE_SCOPES,
   });
 
-  const res = await fetchFn(endpoint, {
+  const res = await http.send({
+    url: endpoint,
     method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    headers: {
+      accept: 'application/json',
+      'content-type': 'application/x-www-form-urlencoded',
+    },
     body,
+    redirect: 'follow',
+    transport: 'direct',
   });
-  const payload = (await res.json().catch(() => ({}))) as {
-    device_code?: string;
-    user_code?: string;
-    verification_uri?: string;
+  const payload = await readJsonBody<{
+    device_code: string;
+    user_code: string;
+    verification_uri: string;
     verification_uri_complete?: string;
     expires_in?: number;
     interval?: number;
     error?: string;
     error_description?: string;
-  };
+  }>(res);
 
-  if (!res.ok || !payload.device_code || !payload.user_code || !payload.verification_uri) {
+  if (res.status < 200 || res.status >= 300 || !payload.device_code || !payload.user_code || !payload.verification_uri) {
     throw new YuzuError(
       'provider_error',
       payload.error_description ?? payload.error ?? `Device authorization failed: HTTP ${res.status}`,
@@ -106,9 +131,9 @@ export async function startOidcDeviceAuthorization(
 
 export async function pollOidcDeviceToken(
   auth: OidcDeviceAuthorization,
+  http: OidcHttp,
   opts: DeviceFlowPollOptions = {},
 ): Promise<OidcTokens> {
-  const fetchFn = opts.fetchFn ?? globalThis.fetch.bind(globalThis);
   const sleepFn = opts.sleepFn ?? sleepWithSignal;
   const deadline = Date.now() + auth.expires_in * 1000;
   let intervalMs = Math.max(1, auth.interval) * 1000;
@@ -126,21 +151,27 @@ export async function pollOidcDeviceToken(
       device_code: auth.device_code,
       client_id: auth.client_id,
     });
-    const res = await fetchFn(auth.token_endpoint, {
+    const res = await http.send({
+      url: auth.token_endpoint,
       method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      headers: {
+        accept: 'application/json',
+        'content-type': 'application/x-www-form-urlencoded',
+      },
       body,
+      redirect: 'follow',
+      transport: 'direct',
       signal: opts.signal,
     });
-    const payload = (await res.json().catch(() => ({}))) as {
-      id_token?: string;
+    const payload = await readJsonBody<{
+      id_token: string;
       access_token?: string;
       error?: string;
       error_description?: string;
-    };
+    }>(res);
 
     opts.signal?.throwIfAborted();
-    if (res.ok && typeof payload.id_token === 'string' && payload.id_token) {
+    if (res.status >= 200 && res.status < 300 && typeof payload.id_token === 'string' && payload.id_token) {
       return payload.access_token
         ? { idToken: payload.id_token, accessToken: payload.access_token }
         : { idToken: payload.id_token };

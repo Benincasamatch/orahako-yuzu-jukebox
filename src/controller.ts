@@ -281,10 +281,12 @@ export class YuzuController {
     this.api = api;
     this.translate = translate;
     this.adminApi = new YuzuAdminApi(
+      this.api.http,
       () => this.store.source.getSnapshot().serverUrl,
       () => this.store.source.getSnapshot().sessionToken,
     );
     this.libraryApi = new YuzuLibraryApi(
+      this.api.http,
       () => this.store.source.getSnapshot().serverUrl,
       () => this.store.source.getSnapshot().sessionToken,
     );
@@ -607,7 +609,7 @@ export class YuzuController {
   }
 
   async startOidcDeviceFlow(cfg: OidcConfig): Promise<OidcDeviceAuthorization> {
-    return startOidcDeviceAuthorization(cfg);
+    return startOidcDeviceAuthorization(cfg, this.api.http);
   }
 
   async completeOidcDeviceFlow(
@@ -616,7 +618,7 @@ export class YuzuController {
   ): Promise<Identity> {
     const sequence = this.authSequence;
     const serverUrl = this.store.source.getSnapshot().serverUrl;
-    const tokens = await pollOidcDeviceToken(auth, opts);
+    const tokens = await pollOidcDeviceToken(auth, this.api.http, opts);
     opts?.signal?.throwIfAborted();
     if (this.disposed || sequence !== this.authSequence || serverUrl !== this.store.source.getSnapshot().serverUrl) {
       throw new YuzuError('internal', this.translate('controllerConnectionChanged'));

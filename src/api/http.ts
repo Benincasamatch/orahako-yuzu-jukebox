@@ -21,7 +21,7 @@ export interface SearchTracksParams {
 }
 
 export class YuzuHttpApi {
-  private readonly http: PluginHttpService;
+  readonly http: PluginHttpService;
   private getBaseUrl: () => string;
   private onUnauthorized?: (token: string) => void;
 
@@ -62,6 +62,7 @@ export class YuzuHttpApi {
       headers,
       body,
       redirect: 'follow',
+      transport: 'direct',
     });
     const bodyText = await res.text();
 
@@ -211,10 +212,12 @@ export class YuzuHttpApi {
   }
 
   async revokeSession(token: string, baseUrl = this.getBaseUrl()): Promise<void> {
-    const response = await fetch(resolveHttpUrl(baseUrl, '/api/v1/auth/session'), {
+    const response = await this.http.send({
+      url: resolveHttpUrl(baseUrl, '/api/v1/auth/session'),
       method: 'DELETE',
       headers: { accept: 'application/json', authorization: `Bearer ${token}` },
       redirect: 'follow',
+      transport: 'direct',
     });
     if (response.status === 401) {
       this.onUnauthorized?.(token);

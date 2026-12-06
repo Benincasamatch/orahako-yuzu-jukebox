@@ -1,6 +1,6 @@
 # Orahako × Yuzu Jukebox (`community.yuzu-jukebox`)
 
-面向 [Orahako（酸橙盒）](https://github.com/Youwenqwq/orahako) 的 [Yuzu Jukebox](https://github.com/Youwenqwq/yuzu-jukebox) 插件（`kind: "feature"`，`providerIndependent: true`，要求 Orahako `>= 0.15.0`），无需教务登录即可独立运行。
+面向 [Orahako（酸橙盒）](https://github.com/Youwenqwq/orahako) 的 [Yuzu Jukebox](https://github.com/Youwenqwq/yuzu-jukebox) 插件（`kind: "feature"`，`providerIndependent: true`，要求 Orahako `>= 0.15.0-canary.20`），无需教务登录即可独立运行。
 
 ## 核心功能
 
@@ -12,8 +12,8 @@
 
 ## 开发与架构要点
 
-- **核心目录**：`src/index.tsx`（插件注册）、`src/controller.ts`（状态聚合）、`src/protocol/`（`/ws/v1` 状态机、`ClockSync`、`QueueReplica`）、`src/player/`（音频渲染、`DriftCorrector`、LRC 解析）、`src/api/`（`ctx.http.send` 代理 REST 请求以绕过 Web 端 CORS）、`src/pages/` & `src/admin.tsx`（UI 页面）。
-- **兼容约束**：单测基于 Node 24 原生 `--experimental-strip-types` 运行，源码避免使用 TS 参数属性语法；若 Web 端需连接自建域名，需在 `manifest.json` 的 `hosts` 中声明。
+- **核心目录**：`src/index.tsx`（插件注册）、`src/controller.ts`（状态聚合）、`src/protocol/`（`/ws/v1` 状态机、`ClockSync`、`QueueReplica`）、`src/player/`（音频渲染、`DriftCorrector`、LRC 解析）、`src/api/`（统一通过 `ctx.http.send(..., { transport: "direct" })` 直连 REST，Android 端自动走 `CapacitorHttp`）、`src/pages/` & `src/admin.tsx`（UI 页面）。
+- **兼容约束**：单测基于 Node 24 原生 `--experimental-strip-types` 运行，源码避免使用 TS 参数属性语法；`manifest.json` 已声明 `customHosts: true`，支持用户填写自建服务器地址及动态 OIDC issuer（`hosts` 仅预置官方实例）。
 
 ## 构建与打包
 

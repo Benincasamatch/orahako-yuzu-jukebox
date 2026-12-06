@@ -1,3 +1,4 @@
+import type { HttpMethod, PluginHttpService } from '@orahako/sdk';
 import { resolveHttpUrl } from '../config.ts';
 import type {
   AccountPlaylist,
@@ -32,8 +33,6 @@ import type {
 } from '../protocol/types';
 import { YuzuError } from '../protocol/types.ts';
 
-type HttpMethod = 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
-
 interface ErrorBody {
   code?: string;
   message?: string;
@@ -41,11 +40,18 @@ interface ErrorBody {
 }
 
 export class YuzuLibraryApi {
+  private readonly http: Pick<PluginHttpService, 'send'>;
   private readonly getBaseUrl: () => string;
   private readonly getToken: () => string;
   private onUnauthorized?: (token: string) => void;
 
-  constructor(getBaseUrl: () => string, getToken: () => string, options: { onUnauthorized?: (token: string) => void } = {}) {
+  constructor(
+    http: Pick<PluginHttpService, 'send'>,
+    getBaseUrl: () => string,
+    getToken: () => string,
+    options: { onUnauthorized?: (token: string) => void } = {},
+  ) {
+    this.http = http;
     this.getBaseUrl = getBaseUrl;
     this.getToken = getToken;
     this.onUnauthorized = options.onUnauthorized;
@@ -67,22 +73,24 @@ export class YuzuLibraryApi {
     }
     const headers: Record<string, string> = { accept: 'application/json' };
     if (token) headers.authorization = `Bearer ${token}`;
-    let payload: BodyInit | undefined;
+    let payload: string | FormData | undefined;
     if (options.form) {
       payload = options.form;
     } else if (body !== undefined) {
       headers['content-type'] = 'application/json';
       payload = JSON.stringify(body);
     }
-    const response = await fetch(resolveHttpUrl(this.getBaseUrl(), path), {
+    const response = await this.http.send({
+      url: resolveHttpUrl(this.getBaseUrl(), path),
       method,
       headers,
       body: payload,
       redirect: 'follow',
+      transport: 'direct',
     });
     if (response.status === 401 && token) this.onUnauthorized?.(token);
     const text = await response.text();
-    if (!response.ok) {
+    if (response.status < 200 || response.status >= 300) {
       let code = response.status === 401 ? 'unauthorized' : 'internal';
       let message = `HTTP ${response.status}`;
       try {
