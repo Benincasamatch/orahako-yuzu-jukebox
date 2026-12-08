@@ -4,6 +4,8 @@ import { Disc3, ExternalLink, Pause, Play, Volume2 } from 'lucide-react';
 import { resolveHttpUrl } from './config';
 import type { YuzuControllerActions, YuzuControllerState } from './controller';
 import type { YuzuDictionary } from './i18n';
+import type { CurrentTrack } from './protocol/types';
+import { OffPagePlayerBar } from './shell/player-bar';
 import type { yuzuStore } from './store';
 
 export interface YuzuOverlayInject {
@@ -12,7 +14,7 @@ export interface YuzuOverlayInject {
   };
   controller: YuzuControllerActions;
   onOpenPage: () => void;
-  placement: 'overlay' | 'sidebar';
+  onOpenFullscreen: () => void;
 }
 
 export type YuzuOverlayProps = DerivedComponentProps<
@@ -23,13 +25,23 @@ export type YuzuOverlayProps = DerivedComponentProps<
   YuzuOverlayInject
 >;
 
+type PlayerBarSharedProps = {
+  t: YuzuOverlayProps['t'];
+  state: YuzuControllerState;
+  ctrl: YuzuControllerActions;
+  onOpenPage: () => void;
+  onOpenFullscreen: () => void;
+  current: CurrentTrack;
+  coverSrc: string;
+};
+
 export function YuzuMiniPlayerOverlay({
   t,
   useStore,
   useState: useControllerState,
   controller: ctrl,
   onOpenPage,
-  placement,
+  onOpenFullscreen,
 }: YuzuOverlayProps) {
   const settings = useStore();
   const state = useControllerState();
@@ -47,32 +59,43 @@ export function YuzuMiniPlayerOverlay({
   const coverSrc = current.cover_url
     ? resolveHttpUrl(state.serverUrl, current.cover_url)
     : '';
+  const shared: PlayerBarSharedProps = { t, state, ctrl, onOpenPage, onOpenFullscreen, current, coverSrc };
 
   return (
-    <div className={placement === 'sidebar'
-      ? 'yuzu-mini-player-sidebar w-full min-w-0 p-2'
-      : 'yuzu-mini-player-bar pointer-events-none fixed inset-x-0 z-40 flex justify-center px-3'}>
+    <>
+      <YuzuMobilePlayerPill {...shared} />
+      <OffPagePlayerBar {...shared} volume={settings.volume} muted={settings.muted} />
+    </>
+  );
+}
+
+/** Mobile floating pill that clears the shell's bottom navigation. */
+function YuzuMobilePlayerPill({ t, state, ctrl, onOpenPage, onOpenFullscreen, current, coverSrc }: PlayerBarSharedProps) {
+  return (
+    <div className="yuzu-mini-player-bar pointer-events-none fixed inset-x-0 z-40 flex justify-center px-3 md:hidden">
       <div className="pointer-events-auto flex w-full max-w-md items-center gap-2.5 rounded-2xl border border-border bg-card/95 p-2 shadow-lg backdrop-blur">
         <button
           type="button"
-          onClick={onOpenPage}
-          className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+          onClick={onOpenFullscreen}
+          className="group flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 text-left"
+          aria-label={t('fullscreenPlayer')}
+          title={t('fullscreenPlayer')}
         >
-          <div className="h-10 w-10 shrink-0 overflow-hidden rounded-lg bg-muted">
+          <span className="h-10 w-10 shrink-0 overflow-hidden rounded-lg bg-muted">
             {coverSrc ? (
-              <img src={coverSrc} alt={current.title} className="h-full w-full object-cover" />
+              <img src={coverSrc} alt={current.title} className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-105" />
             ) : (
-              <div className="flex h-full w-full items-center justify-center text-muted-foreground">
+              <span className="flex h-full w-full items-center justify-center text-muted-foreground">
                 <Disc3 className="h-5 w-5" />
-              </div>
+              </span>
             )}
-          </div>
-          <div className="min-w-0 flex-1">
-            <p className="truncate text-xs font-semibold text-foreground">{current.title}</p>
-            <p className="truncate text-[11px] text-muted-foreground">
+          </span>
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-xs font-semibold text-foreground">{current.title}</span>
+            <span className="block truncate text-[11px] text-muted-foreground">
               {current.artist} · {state.currentRoomName}
-            </p>
-          </div>
+            </span>
+          </span>
         </button>
 
         {state.autoplayBlocked ? (
@@ -106,3 +129,4 @@ export function YuzuMiniPlayerOverlay({
     </div>
   );
 }
+

@@ -4,7 +4,7 @@ import {
   validatePluginManifest,
   type ScopedPluginContext,
 } from '@orahako/sdk';
-import { Disc3 } from 'lucide-react';
+import { Disc3, House, LibraryBig, Search as SearchIcon } from 'lucide-react';
 import manifestJson from '../manifest.json';
 import { YuzuAdminPage } from './admin';
 import { YuzuHttpApi } from './api/http';
@@ -14,6 +14,7 @@ import { YuzuMiniPlayerOverlay } from './overlay';
 import { YuzuJukeboxPage } from './pages/index';
 import { YuzuSettingsCategory } from './settings';
 import { yuzuStore } from './store';
+import { routeParams, type ShellRoute } from './shell/route';
 import './style.css';
 import { YuzuOverviewWidget } from './widget';
 
@@ -177,6 +178,7 @@ export default definePlugin({
       setAutoListen: (enabled) => controller.setAutoListen(enabled),
       setShowMiniPlayer: (enabled) => controller.setShowMiniPlayer(enabled),
       setSettingsModalOpen: (open) => controller.setSettingsModalOpen(open),
+      setFullscreenPlayerOpen: (open) => controller.setFullscreenPlayerOpen(open),
       clearError: () => controller.clearError(),
       getDisplayPositionMs: () => controller.getDisplayPositionMs(),
       getActiveLyricIndex: () => controller.getActiveLyricIndex(),
@@ -185,6 +187,10 @@ export default definePlugin({
     const stateObservable = controller.getStateObservable();
     const openJukeboxPage = () => {
       ctx.router.push({ pluginId: manifest.id, pageId: 'index' });
+    };
+    const openFullscreenPlayer = () => {
+      controller.setFullscreenPlayerOpen(true);
+      openJukeboxPage();
     };
     const openAdminPage = () => {
       ctx.router.push({ pluginId: manifest.id, pageId: 'admin' });
@@ -211,9 +217,12 @@ export default definePlugin({
             onRefresh: () => controller.refreshRooms(),
           },
           inject: () => ({
-            hooks: { state: stateObservable, hydrated: store.hydrated },
+            hooks: { state: stateObservable, hydrated: store.hydrated, route: ctx.router.current },
             controller: ctrlActions,
             onOpenAdmin: openAdminPage,
+            navigate: (next: ShellRoute) => ctx.router.push({ pluginId: manifest.id, pageId: 'index', params: routeParams(next) }),
+            replace: (next: ShellRoute) => ctx.router.replace({ pluginId: manifest.id, pageId: 'index', params: routeParams(next) }),
+            back: () => ctx.router.back(),
           }),
         },
         YuzuJukeboxPage,
@@ -251,6 +260,10 @@ export default definePlugin({
       }),
     );
 
+    ctx.effect(() => ctx.ui.registerNavigation({ id: 'yuzu-tab-home', scope: 'plugin', page: 'index', params: { view: 'home' }, titleKey: 'shellHome', icon: House, order: 10 }));
+    ctx.effect(() => ctx.ui.registerNavigation({ id: 'yuzu-tab-search', scope: 'plugin', page: 'index', params: { view: 'search' }, titleKey: 'shellSearch', icon: SearchIcon, order: 20 }));
+    ctx.effect(() => ctx.ui.registerNavigation({ id: 'yuzu-tab-library', scope: 'plugin', page: 'index', params: { view: 'library' }, titleKey: 'shellLibrary', icon: LibraryBig, order: 30 }));
+
     ctx.effect(() =>
       ctx.settings.registerCategory(
         {
@@ -284,26 +297,7 @@ export default definePlugin({
               hooks: { state: stateObservable },
               controller: ctrlActions,
               onOpenPage: openJukeboxPage,
-              placement: 'overlay' as const,
-            }),
-          },
-          YuzuMiniPlayerOverlay,
-        ),
-      ),
-    );
-
-    ctx.effect(() =>
-      ctx.slots.inject('shell.sidebar.footer', () =>
-        ctx.slots.register(
-          {
-            slot: 'shell.sidebar.footer',
-            dictionary: yuzuDictionary,
-            store,
-            inject: () => ({
-              hooks: { state: stateObservable },
-              controller: ctrlActions,
-              onOpenPage: openJukeboxPage,
-              placement: 'sidebar' as const,
+              onOpenFullscreen: openFullscreenPlayer,
             }),
           },
           YuzuMiniPlayerOverlay,

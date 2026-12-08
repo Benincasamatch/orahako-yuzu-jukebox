@@ -186,3 +186,16 @@ python -m http.server 8811 --bind 127.0.0.1
 | 修复落地后圆点逐点等于 Miuix 公式 | `_slider-repro` 实测 W=96：13/27/48/63.4/79.5，两模式相同 | 已证（已落地） |
 | 旧版宿主（无变量）也能正确 | `mirrored` 模式（只靠 `observeSliderRatios`）数值与 `published` 完全相同 | 已证 |
 | 插件自发布比例即可修正（不依赖外壳） | `_slider-repro` 三模式实测 W=96：`broken`（无变量）fillEnd 0.7/19.6/48/68.8/90.6，`plugin`（用本仓库 `sliderRatios`）26.7/40.4/61/76.1/91.9，dot 两种模式均逐点等于 13+(W-26)p | 已证（已落地） |
+
+## 八、后期修正（2026-12-08，主题 1.0.5）
+
+第五至七节记录的"按比例补圆头"（`[data-slot="slider-range"]::before/::after` + `--slider-ratio-from/-to`）在真机上仍会露出**两个圆头相接的缺口**：range 的圆角半径（轨道内框 24.4px 的一半 12.2）小于圆头的 13，两者在胶囊上下边缘的 1–2px 处互相让开，看上去像"两个蓝色圆筒套在一起"。
+
+1.0.5 改成不依赖任何比例的画法：**圆点自己就是胶囊的端帽**。
+
+- `primitives-skin.ts`：range 只圆起点一端（横向 `border-radius: 9999px 0 0 9999px`，纵向 `0 0 9999px 9999px`），末端保持方角；thumb 盒子（=轨道厚度 26px）涂 `--m-slider-fill`（默认 `var(--m-color-primary)`），方角端点被这枚 26px 圆盘整个盖住，union 即为一枚完整胶囊。
+- Radix 已把圆点中心内缩半个 thumb 盒，所以"端点 = 圆点中心"本就等于 Miuix 的"端点 = 中心 + 13px"，无需知道当前值；`_slider-repro` 实测（W=96，内框 94）：0/20/50/72/95 → 胶囊右缘 46/81/81…= 中心 +13，逐点成立，误差 ≤0.8px（仍来自那 1px 描边）。
+- 多圆点（range slider）由首、末两个圆盘各补一端（选择器 `> span:nth-of-type(2)` 与 `> span:last-of-type`）。
+- 因为不再读 `--slider-ratio-*`，外壳侧的 DOM 镜像 `plugins/shell-miuix/src/slider-ratio.ts` 与其测试已删除；宿主 0.3.5 的变量发布与本仓库 `src/slider-ratios.ts` 保留，用于兼容 1.0.4 及更早的皮肤（那些版本只认比例，认不出圆盘）。
+- 同版修正：数字框（宿主 `Input`）在卡片上"看不见"——皮肤把 `[data-slot="input"]` 的填充换成 `surface-container-highest`（#303034），并用重复属性选择器 `[data-slot="input"][data-slot="input"]` 提高特异性，保证无论宿主管用类 `.bg-card` 与本样式表谁先谁后都能压过；插件内联 style 仍可覆盖。
+- 回归：`pnpm test`、`pnpm typecheck`（主题 7 文件 144 例全绿），`_slider-repro` 目视 0/20/50/72/95 + 纵向，截图见 `C:/Users/Benincasamatch/repro-v2.png`。

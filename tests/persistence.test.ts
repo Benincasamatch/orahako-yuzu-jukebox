@@ -138,6 +138,90 @@ describe('secure plugin persistence', () => {
     }
   });
 
+  it('migrates v2 settings and fills the shell layout defaults', async () => {
+    const storage = createStorage(JSON.stringify({
+      version: 2,
+      state: {
+        serverUrl: DEFAULT_SERVER_URL,
+        nickname: 'v2 listener',
+        sessionToken: 'v2-token',
+        lastRoomId: 'v2-room',
+        formDrafts: {},
+        roomPasswords: {},
+        autoListen: false,
+        showMiniPlayer: false,
+        volume: 0.5,
+        muted: true,
+      },
+    }));
+    const store = yuzuStore.create(storage.service);
+    try {
+      await hydrate(store);
+      const settings = store.source.getSnapshot();
+      assert.equal(settings.nickname, 'v2 listener');
+      assert.equal(settings.sessionToken, 'v2-token');
+      assert.equal(settings.lastRoomId, 'v2-room');
+      assert.equal(settings.autoListen, false);
+      assert.equal(settings.volume, 0.5);
+      assert.equal(settings.searchProvider, '');
+      assert.equal(settings.railWidth, 288);
+      assert.equal(settings.panelWidth, 360);
+    } finally {
+      store.dispose();
+    }
+  });
+
+  it('clamps out-of-range and non-numeric persisted widths', async () => {
+    const storage = createStorage(JSON.stringify({
+      version: 2,
+      state: { railWidth: 9999, panelWidth: 'abc' },
+    }));
+    const store = yuzuStore.create(storage.service);
+    try {
+      await hydrate(store);
+      const settings = store.source.getSnapshot();
+      assert.equal(settings.railWidth, 420);
+      assert.equal(settings.panelWidth, 360);
+    } finally {
+      store.dispose();
+    }
+    const negative = createStorage(JSON.stringify({ version: 2, state: { railWidth: -40, panelWidth: 10_000 } }));
+    const widened = yuzuStore.create(negative.service);
+    try {
+      await hydrate(widened);
+      assert.equal(widened.source.getSnapshot().railWidth, 200);
+      assert.equal(widened.source.getSnapshot().panelWidth, 480);
+    } finally {
+      widened.dispose();
+    }
+  });
+
+  it('round-trips the search provider and clamped panel widths', async () => {
+    const storage = createStorage();
+    const store = yuzuStore.create(storage.service);
+    await hydrate(store);
+    store.actions.setSearchProvider('  netease  ');
+    store.actions.setRailWidth(1000);
+    store.actions.setPanelWidth(301.6);
+    store.dispose();
+    await storage.written;
+
+    const restored = yuzuStore.create(storage.service);
+    try {
+      await hydrate(restored);
+      const settings = restored.source.getSnapshot();
+      assert.equal(settings.searchProvider, 'netease');
+      assert.equal(settings.railWidth, 420);
+      assert.equal(settings.panelWidth, 302);
+      restored.actions.setSearchProvider('x'.repeat(200));
+      assert.equal(restored.source.getSnapshot().searchProvider.length, 64);
+      restored.actions.setPanelWidth(Number.NaN);
+      assert.equal(restored.source.getSnapshot().panelWidth, 360);
+    } finally {
+      restored.dispose();
+    }
+  });
+
   it('removes legacy password drafts and nested credentials while retaining successful room passwords', async () => {
     const storage = createStorage(JSON.stringify({ version: 1, state: {
       formDrafts: {

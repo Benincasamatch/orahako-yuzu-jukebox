@@ -408,4 +408,13 @@ describe('controller lifecycle', () => {
     assert.equal(test.controller.state.getSnapshot().currentRoomId, '');
     assert.equal(test.media.metadata, null);
   });
+
+  it('keeps fullscreen open when jumping from off-page and resets it when leaving jukebox page', (context) => {
+    const test = fixture(context);
+    test.controller.setFullscreenPlayerOpen(true);
+    test.controller.setOnJukeboxPage(true);
+    assert.equal(test.controller.state.getSnapshot().fullscreenPlayerOpen, true);
+    test.controller.setOnJukeboxPage(false);
+    assert.equal(test.controller.state.getSnapshot().fullscreenPlayerOpen, false);
+  });
 });

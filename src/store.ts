@@ -14,6 +14,21 @@ export interface YuzuPluginSettingsState {
   showMiniPlayer: boolean;
   volume: number;
   muted: boolean;
+  /** Last picked search source; empty means "follow the first available provider". */
+  searchProvider: string;
+  /** Left playlist rail width in px. */
+  railWidth: number;
+  /** Right panel width in px. */
+  panelWidth: number;
+}
+
+export const RAIL_WIDTH = { min: 200, max: 420, initial: 288 } as const;
+export const PANEL_WIDTH = { min: 280, max: 480, initial: 360 } as const;
+
+function clampWidth(value: unknown, range: { min: number; max: number; initial: number }): number {
+  const numeric = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(numeric)) return range.initial;
+  return Math.min(range.max, Math.max(range.min, Math.round(numeric)));
 }
 
 function initialSettings(): YuzuPluginSettingsState {
@@ -29,6 +44,9 @@ function initialSettings(): YuzuPluginSettingsState {
     showMiniPlayer: true,
     volume: 0.85,
     muted: false,
+    searchProvider: '',
+    railWidth: RAIL_WIDTH.initial,
+    panelWidth: PANEL_WIDTH.initial,
   };
 }
 
@@ -37,13 +55,16 @@ export const yuzuStore = defineStore({
   persist: {
     key: 'settings',
     mode: 'secure',
-    version: 2,
+    version: 3,
     migrate(persisted): YuzuPluginSettingsState {
       const previous = persisted as Partial<YuzuPluginSettingsState>;
       return {
         ...initialSettings(),
         ...previous,
         formDrafts: sanitizeFormDrafts(previous.formDrafts ?? {}),
+        searchProvider: typeof previous.searchProvider === 'string' ? previous.searchProvider.trim().slice(0, 64) : '',
+        railWidth: clampWidth(previous.railWidth, RAIL_WIDTH),
+        panelWidth: clampWidth(previous.panelWidth, PANEL_WIDTH),
       };
     },
   },
@@ -106,6 +127,18 @@ export const yuzuStore = defineStore({
     },
     setMuted(state, muted: boolean) {
       state.set((prev) => ({ ...prev, muted }));
+    },
+    setSearchProvider(state, searchProvider: string) {
+      const next = searchProvider.trim().slice(0, 64);
+      state.set((prev) => (prev.searchProvider === next ? prev : { ...prev, searchProvider: next }));
+    },
+    setRailWidth(state, width: number) {
+      const next = clampWidth(width, RAIL_WIDTH);
+      state.set((prev) => (prev.railWidth === next ? prev : { ...prev, railWidth: next }));
+    },
+    setPanelWidth(state, width: number) {
+      const next = clampWidth(width, PANEL_WIDTH);
+      state.set((prev) => (prev.panelWidth === next ? prev : { ...prev, panelWidth: next }));
     },
     resetSession(state) {
       state.set((prev) => ({ ...prev, sessionToken: '', adminPassword: '' }));

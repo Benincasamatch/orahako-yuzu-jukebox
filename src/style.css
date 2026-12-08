@@ -3,32 +3,97 @@
   bottom: calc(var(--mobile-bottom-nav-height, 0px) + var(--safe-area-inset-bottom, 0px) + 0.75rem);
 }
 
-.yuzu-mini-player-sidebar {
+/* Desktop bottom player: full-width strip under the shell chrome. */
+.yuzu-player-bar {
   display: none;
+  position: fixed;
+  inset-inline: 0;
+  bottom: 0;
+  z-index: 40;
+  height: calc(4.5rem + var(--safe-area-inset-bottom, 0px));
+  padding-bottom: var(--safe-area-inset-bottom, 0px);
+  border-top: 1px solid var(--border);
+  background: color-mix(in oklch, var(--card) 94%, transparent);
+  box-shadow: 0 -12px 28px -22px rgb(0 0 0 / 0.45);
+  backdrop-filter: blur(14px) saturate(1.15);
 }
 
 @media (min-width: 768px) {
-  .yuzu-mini-player-bar {
+  .yuzu-player-bar {
+    display: flex;
+  }
+
+  /* Keep the shell's own scroll areas clear of the fixed bar. */
+  html[data-yuzu-player-bar] [data-shell-main] {
+    padding-bottom: calc(4.5rem + var(--safe-area-inset-bottom, 0px));
+  }
+
+  html[data-yuzu-player-bar] [data-slot="sidebar-inner"] {
+    padding-bottom: calc(4.5rem + var(--safe-area-inset-bottom, 0px));
+  }
+}
+
+/* Compact mobile bar sits above the host's scoped bottom navigation. */
+.yuzu-compact-bar {
+  position: fixed;
+  inset-inline: 0.75rem;
+  bottom: calc(var(--mobile-bottom-nav-height, 4rem) + var(--safe-area-inset-bottom, 0px) + 0.5rem);
+  z-index: 40;
+  display: flex;
+  min-height: 3rem;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.375rem 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 0.875rem;
+  background: color-mix(in oklch, var(--card) 95%, transparent);
+  box-shadow: 0 8px 24px -18px rgb(0 0 0 / 0.55);
+  backdrop-filter: blur(14px) saturate(1.15);
+}
+
+@media (min-width: 768px) {
+  .yuzu-compact-bar {
     display: none;
   }
-  .yuzu-mini-player-sidebar {
-    display: block;
+}
+
+/* Queue drawer opened from the bar's playlist button; anchored above the bar on desktop. */
+.yuzu-queue-drawer {
+  display: none;
+  position: fixed;
+  right: 0;
+  bottom: calc(4.5rem + var(--safe-area-inset-bottom, 0px));
+  z-index: 39;
+  width: min(23rem, calc(100vw - 2rem));
+  max-height: min(70vh, 40rem);
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-right: 0;
+  border-bottom: 0;
+  border-top-left-radius: 0.75rem;
+  background: var(--card);
+  box-shadow: -18px 0 40px -28px rgb(0 0 0 / 0.5);
+  animation: yuzu-queue-drawer-in 160ms ease-out;
+}
+
+@media (min-width: 768px) {
+  .yuzu-queue-drawer {
+    display: flex;
   }
 }
 
-.yuzu-main-tabs,
-.yuzu-library-tabs {
-  height: auto;
-  align-items: stretch;
+@keyframes yuzu-queue-drawer-in {
+  from {
+    opacity: 0;
+    transform: translateX(0.75rem);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
 }
 
-.yuzu-main-tabs [data-slot="tabs-trigger"] {
-  min-width: 0;
-  height: auto;
-  flex-direction: column;
-  gap: 0.25rem;
-  padding: 0.5rem 0.125rem;
-}
 
 .yuzu-lyrics {
   font-size: 1.125rem;
@@ -53,11 +118,45 @@
   translate: none;
   border: 0;
   border-radius: 0;
+  box-shadow: none;
   overflow: hidden;
   background: var(--background);
   color: var(--foreground);
   padding: calc(var(--safe-area-inset-top, env(safe-area-inset-top, 0px)) + 1rem) 1rem calc(var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)) + 1rem);
-  animation: none;
+}
+
+/* The player rides up from the bottom bar instead of the default dialog zoom. */
+@keyframes yuzu-player-slide-up {
+  from {
+    transform: translate3d(0, 100%, 0);
+  }
+  to {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes yuzu-player-slide-down {
+  from {
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    transform: translate3d(0, 100%, 0);
+  }
+}
+
+.yuzu-fullscreen-player[data-slot="dialog-content"][data-state="open"] {
+  animation: yuzu-player-slide-up 320ms cubic-bezier(0.32, 0.72, 0, 1) backwards;
+}
+
+.yuzu-fullscreen-player[data-slot="dialog-content"][data-state="closed"] {
+  animation: yuzu-player-slide-down 280ms cubic-bezier(0.4, 0, 1, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .yuzu-fullscreen-player[data-slot="dialog-content"][data-state="open"],
+  .yuzu-fullscreen-player[data-slot="dialog-content"][data-state="closed"] {
+    animation: none;
+  }
 }
 
 .yuzu-fullscreen-cover {
@@ -66,10 +165,6 @@
 }
 
 @media (min-width: 768px) {
-  .yuzu-main-tabs [data-slot="tabs-trigger"] {
-    flex-direction: row;
-    padding: 0.5rem;
-  }
   .yuzu-fullscreen-player[data-slot="dialog-content"] {
     padding: 2rem;
   }

@@ -66,7 +66,7 @@ flowchart LR
 | [`src/api/http.ts`](../src/api/http.ts) | 封装 `/api/v1/rooms`、`/capabilities`、`/search`、`/providers`、`/lyrics`、`/radio/catalog` |
 | [`src/controller.ts`](../src/controller.ts) | 聚合 WS/HTTP/AudioRenderer，向 UI 暴露只读 `ObservableSource<YuzuControllerState>` |
 | [`src/pages/index.tsx`](../src/pages/index.tsx) | 主页面（Now Playing、实时进度、队列、搜歌点歌、歌词、听众/电台、房间切换弹窗） |
-| [`src/overlay.tsx`](../src/overlay.tsx) | 移动浮条与桌面侧栏迷你播放器 |
+| [`src/overlay.tsx`](../src/overlay.tsx) | 移动浮条与桌面底栏播放器 |
 | [`src/widget.tsx`](../src/widget.tsx) | `overview` 首页总览只读卡片 |
 | [`src/settings.tsx`](../src/settings.tsx) | `settings` 插件配置页 |
 | [`src/admin.tsx`](../src/admin.tsx) | 房间策略/授权、媒体/缓存、歌单、音源凭据/扫码、播放器命令/遥测、集成与外部绑定码 |

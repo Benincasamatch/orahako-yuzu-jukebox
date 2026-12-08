@@ -97,6 +97,7 @@ export interface YuzuControllerState {
   isOnJukeboxPage: boolean;
   errorMessage: string;
   settingsModalOpen: boolean;
+  fullscreenPlayerOpen: boolean;
 }
 
 const INITIAL_STATE: YuzuControllerState = {
@@ -122,6 +123,7 @@ const INITIAL_STATE: YuzuControllerState = {
   isOnJukeboxPage: false,
   errorMessage: '',
   settingsModalOpen: false,
+  fullscreenPlayerOpen: false,
 };
 
 export interface YuzuControllerActions {
@@ -244,6 +246,7 @@ export interface YuzuControllerActions {
   setAutoListen(enabled: boolean): void;
   setShowMiniPlayer(enabled: boolean): void;
   setSettingsModalOpen(open: boolean): void;
+  setFullscreenPlayerOpen(open: boolean): void;
   clearError(): void;
   getDisplayPositionMs(): number;
   getActiveLyricIndex(): number;
@@ -1162,12 +1165,21 @@ export class YuzuController {
   }
 
   setOnJukeboxPage(active: boolean): void {
-    if (this.state.getSnapshot().isOnJukeboxPage === active) return;
-    this.patchState({ isOnJukeboxPage: active });
+    const current = this.state.getSnapshot();
+    if (current.isOnJukeboxPage === active) return;
+    this.patchState(
+      active
+        ? { isOnJukeboxPage: true }
+        : { isOnJukeboxPage: false, fullscreenPlayerOpen: false },
+    );
   }
 
   setSettingsModalOpen(open: boolean): void {
     this.patchState({ settingsModalOpen: open });
+  }
+
+  setFullscreenPlayerOpen(open: boolean): void {
+    this.patchState({ fullscreenPlayerOpen: open });
   }
 
   clearError(): void {
