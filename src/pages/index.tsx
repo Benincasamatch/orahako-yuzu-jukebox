@@ -18,7 +18,6 @@ import {
   ResponsiveModalHeader,
   ResponsiveModalTitle,
   ResponsiveSelect,
-  Slider,
   Spinner,
   Switch,
   Tabs,
@@ -55,6 +54,8 @@ import {
 import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { YuzuLibraryTab, YuzuRadioPlayButton } from './library';
+import { Slider } from '../slider';
+import { VolumeControl } from '../volume-control';
 import { LyricsPanel } from './lyrics-panel';
 import { YuzuFullscreenPlayer } from './fullscreen-player';
 import { activeLineIndex } from '../player/lyrics';
@@ -554,18 +555,11 @@ export function YuzuJukeboxPage({
                 {settings.muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
               </Button>
 
-              <div className="w-24">
-                <Slider
-                  value={[Math.round(settings.volume * 100)]}
-                  max={100}
-                  step={1}
-                  onValueChange={(values) => {
-                    if (values[0] !== undefined) {
-                      ctrl.setVolume(values[0] / 100);
-                    }
-                  }}
-                />
-              </div>
+              <VolumeControl
+                value={settings.volume}
+                onChange={(volume) => ctrl.setVolume(volume)}
+                label={t('volume')}
+              />
             </div>
 
             {isController && currentTrack && (

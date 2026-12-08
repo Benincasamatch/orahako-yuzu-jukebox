@@ -1,4 +1,6 @@
-import { Button, Dialog, DialogContent, DialogDescription, DialogTitle, Slider } from '@orahako/ui-primitives';
+import { Button, Dialog, DialogContent, DialogDescription, DialogTitle } from '@orahako/ui-primitives';
+import { Slider } from '../slider';
+import { VolumeControl } from '../volume-control';
 import { Disc3, ListMusic, Pause, Play, SkipForward, Volume2, VolumeX, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
@@ -66,7 +68,7 @@ export function YuzuFullscreenPlayer({ open, onOpenChange, state, controller: ct
               <Button variant="ghost" size="icon" aria-label={t('roomSkip')} onClick={() => perform(ctrl.skipRoom())}><SkipForward /></Button>
             </>}
             <Button variant="ghost" size="icon" aria-label={t('volume')} aria-pressed={muted} onClick={() => ctrl.setMuted(!muted)}>{muted ? <VolumeX /> : <Volume2 />}</Button>
-            <div className="w-24"><Slider value={[Math.round(volume * 100)]} max={100} step={1} onValueChange={(values) => { if (values[0] !== undefined) ctrl.setVolume(values[0] / 100); }} /></div>
+            <VolumeControl value={volume} onChange={(next) => ctrl.setVolume(next)} label={t('volume')} />
           </div>
         </footer>
       </DialogContent>

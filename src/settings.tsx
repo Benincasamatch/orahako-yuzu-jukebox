@@ -1,7 +1,8 @@
 import type { DerivedComponentProps, ObservableSource, PluginAppearanceService } from '@orahako/sdk';
-import { Button, Input, ResponsiveSelect, SettingsSection, Slider, Switch } from '@orahako/ui-primitives';
+import { Button, Input, ResponsiveSelect, SettingsSection, Switch } from '@orahako/ui-primitives';
 import { toast } from 'sonner';
 import { useSyncExternalStore } from 'react';
+import { VolumeControl } from './volume-control';
 import { useConnectionDrafts } from './use-connection-drafts';
 import { DEFAULT_SERVER_URLS, normalizeHttpBase } from './config';
 import type { YuzuControllerActions, YuzuControllerState } from './controller';
@@ -127,18 +128,12 @@ export function YuzuSettingsCategory({
           </div>
 
           <div className="flex flex-col gap-1.5 pt-1">
-            <span className="text-xs font-medium text-foreground">
-              {t('volume')} ({Math.round(settings.volume * 100)}%)
-            </span>
-            <Slider
-              value={[Math.round(settings.volume * 100)]}
-              max={100}
-              step={1}
-              onValueChange={(values) => {
-                if (values[0] !== undefined) {
-                  ctrl.setVolume(values[0] / 100);
-                }
-              }}
+            <span className="text-xs font-medium text-foreground">{t('volume')}</span>
+            <VolumeControl
+              value={settings.volume}
+              onChange={(next) => ctrl.setVolume(next)}
+              label={t('volume')}
+              sliderClassName="flex-1"
             />
           </div>
 
