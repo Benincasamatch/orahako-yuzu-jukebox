@@ -3,7 +3,7 @@
   bottom: calc(var(--mobile-bottom-nav-height, 0px) + var(--safe-area-inset-bottom, 0px) + 0.75rem);
 }
 
-/* Desktop bottom player: full-width strip under the shell chrome. */
+/* Desktop bottom player: full-width strip docked below the resized shell chrome. */
 .yuzu-player-bar {
   display: none;
   position: fixed;
@@ -23,13 +23,22 @@
     display: flex;
   }
 
-  /* Keep the shell's own scroll areas clear of the fixed bar. */
-  html[data-yuzu-player-bar] [data-shell-main] {
-    padding-bottom: calc(4.5rem + var(--safe-area-inset-bottom, 0px));
+  /* Dock both the sidebar and the main pane above the fixed bar so nothing renders underneath it. */
+  html[data-yuzu-player-bar] [data-slot="sidebar-wrapper"] {
+    height: calc(100dvh - 4.5rem - var(--safe-area-inset-bottom, 0px)) !important;
+    min-height: 0 !important;
   }
 
-  html[data-yuzu-player-bar] [data-slot="sidebar-inner"] {
-    padding-bottom: calc(4.5rem + var(--safe-area-inset-bottom, 0px));
+  html[data-yuzu-player-bar] [data-slot="sidebar-container"] {
+    height: calc(100dvh - 4.5rem - var(--safe-area-inset-bottom, 0px)) !important;
+    bottom: calc(4.5rem + var(--safe-area-inset-bottom, 0px)) !important;
+  }
+
+  html[data-yuzu-player-bar] [data-shell-main] {
+    height: calc(100dvh - 4.5rem - var(--safe-area-inset-bottom, 0px)) !important;
+    min-height: 0 !important;
+    overflow-y: auto !important;
+    overflow-x: clip !important;
   }
 }
 

@@ -1523,10 +1523,12 @@ export class YuzuController {
           if (clientAtRequest !== this.client || this.disposed || this.state.getSnapshot().lyricsTrackRef !== trackRef) return;
           const lines = res.lrc ? parseLrc(res.lrc, res.tlrc) : [];
           this.patchState({ lyrics: lines });
+          this.nativeRenderer?.setLyrics(trackRef, lines);
         })
         .catch(() => {
           if (clientAtRequest === this.client && !this.disposed && this.state.getSnapshot().lyricsTrackRef === trackRef) {
             this.patchState({ lyrics: [] });
+            this.nativeRenderer?.setLyrics(trackRef, []);
           }
         });
     }

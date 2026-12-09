@@ -132,13 +132,14 @@ function fixture(context: TestContext, store = yuzuStore.create(), mediaPlayback
       });
     }
   });
+  let lyricsPayload: { lrc?: string; tlrc?: string } = {};
   const http = { send: async (request: HttpRequest) => {
     if (request.method === 'DELETE' && request.url.endsWith('/api/v1/auth/session')) {
       revocations.push({ url: request.url, token: request.headers?.['authorization'] ?? '', transport: request.transport ?? '' });
     }
     const data = httpStatus === 401 ? { code: 'unauthorized', message: 'expired' }
       : request.url.includes('/capabilities') ? roomCapabilities
-      : request.url.includes('/lyrics') ? {} : [];
+      : request.url.includes('/lyrics') ? lyricsPayload : [];
     return { status: httpStatus, headers: {}, url: request.url, text: async () => JSON.stringify(data), arrayBuffer: async () => new ArrayBuffer(0) };
   } } as PluginHttpService;
   const api = new YuzuHttpApi(http, () => store.source.getSnapshot().serverUrl);
@@ -149,6 +150,7 @@ function fixture(context: TestContext, store = yuzuStore.create(), mediaPlayback
     intercept(handler: NonNullable<typeof receive>) { receive = handler; },
     setCapabilities(controller: boolean) { roomCapabilities = { controller }; },
     setHttpStatus(status: number) { httpStatus = status; },
+    setLyricsPayload(next: { lrc?: string; tlrc?: string }) { lyricsPayload = next; },
   };
 }
 
@@ -518,7 +520,9 @@ describe('controller lifecycle', () => {
     };
 
     const test = fixture(context, yuzuStore.create(), nativeMedia);
+    test.setLyricsPayload({ lrc: '[00:10.00]Hello world', tlrc: '[00:10.00]你好世界' });
     await test.controller.connectAndJoin({ serverUrl: 'https://music.example.org', roomId: 'room' });
+    await turn();
 
     // Default autoListen=false: silent, no native stream/notification started yet, and HTMLAudio unused.
     assert.equal(calls[0]?.method, 'createSession');
@@ -526,7 +530,7 @@ describe('controller lifecycle', () => {
     assert.equal(calls.filter((c) => c.method !== 'createSession').length, 0);
     assert.equal(test.audio.plays, 0);
 
-    // Resuming starts native playback with resolved URLs and controller actions.
+    // Resuming starts native playback with resolved URLs, controller actions, and cached lyricInfo extra.
     test.controller.togglePersonalPause();
     await turn();
     assert.equal(test.controller.state.getSnapshot().personalPaused, false);
@@ -535,7 +539,32 @@ describe('controller lifecycle', () => {
     assert.equal(setTrackCall?.artworkUrl, 'https://music.example.org/cover.jpg');
     assert.equal(setTrackCall?.playing, true);
     assert.equal(setTrackCall?.canNext, true);
+    const initialLyricInfo = JSON.parse(setTrackCall?.extras?.lyricInfo ?? '{}') as Record<string, unknown>;
+    assert.equal(initialLyricInfo.songName, 'room');
+    assert.equal(initialLyricInfo.artist, 'Artist');
+    assert.equal(initialLyricInfo.songId, 'p:room');
+    assert.equal(initialLyricInfo.lyricType, 0);
+    assert.equal(initialLyricInfo.noLyric, false);
+    assert.equal(initialLyricInfo.lyric, '[00:10.000]Hello world');
+    assert.equal(initialLyricInfo.translationLyric, '[00:10.000]你好世界');
     assert.equal(test.audio.plays, 0);
+
+    // Track change while playing syncs newly fetched lyrics via setMetadata extras.
+    test.setLyricsPayload({ lrc: '[00:05.50]Next track line' });
+    test.broadcast('playback.changed', {
+      current: { entry_id: 'entry-2', track_ref: 'p:next', title: 'Next Track', artist: 'Singer B', duration_ms: 120_000, requested_by: 'listener', added_at: 2000, stream_url: '/next', cover_url: '/next.jpg' },
+      position_ms: 1000,
+      updated_at: Date.now(),
+      playing: true,
+      rate: 1,
+    });
+    await turn();
+    await turn();
+    const metadataCall = calls.filter((c) => c.method === 'setMetadata').at(-1)?.arg as { extras?: Record<string, string | null> } | undefined;
+    const updatedLyricInfo = JSON.parse(metadataCall?.extras?.lyricInfo ?? '{}') as Record<string, unknown>;
+    assert.equal(updatedLyricInfo.songName, 'Next Track');
+    assert.equal(updatedLyricInfo.lyric, '[00:05.500]Next track line');
+    assert.equal(updatedLyricInfo.translationLyric, undefined);
 
     // Native lockscreen/notification actions update controller and room controls.
     for (const fn of actionListeners) fn({ action: 'pause' });

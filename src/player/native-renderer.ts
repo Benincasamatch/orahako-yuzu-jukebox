@@ -1,4 +1,4 @@
-import { estimateMediaPlaybackPosition, type MediaPlaybackSession } from '@orahako/sdk';
+import type { MediaPlaybackSession, MediaPlaybackSnapshot } from '@orahako/sdk';
 import { resolveHttpUrl } from '../config.ts';
 import type { ClockSync } from '../protocol/clock';
 import type { Playback } from '../protocol/types';
@@ -6,9 +6,60 @@ import {
   DriftCorrector,
   shouldBePositionMs,
 } from './drift.ts';
+import type { LyricLine } from './lyrics.ts';
 
 const LEAD_START_TOLERANCE_MS = 150;
 const DRIFT_SAMPLE_INTERVAL_MS = 5_000;
+const LYRIC_PROVIDER_ID = 'community.yuzu-jukebox';
+
+function formatLrcTimestamp(ms: number): string {
+  const clamped = Math.max(0, Math.round(ms));
+  const minutes = Math.floor(clamped / 60_000);
+  const seconds = Math.floor((clamped % 60_000) / 1_000);
+  const millis = clamped % 1_000;
+  return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}.${String(millis).padStart(3, '0')}`;
+}
+
+export function buildLyricInfoExtra(
+  track: { readonly trackId: string; readonly title: string; readonly artist: string; readonly album?: string },
+  lines: readonly LyricLine[],
+): string | null {
+  const timedLines = lines.filter((line) => Number.isFinite(line.timeMs) && line.text.trim().length > 0);
+  if (timedLines.length === 0) return null;
+
+  const lyric = timedLines
+    .map((line) => `[${formatLrcTimestamp(line.timeMs)}]${line.text.trim()}`)
+    .join('\n');
+  const translationLines = timedLines.filter(
+    (line) => typeof line.translation === 'string' && line.translation.trim().length > 0,
+  );
+  const translationLyric = translationLines.length > 0
+    ? translationLines
+      .map((line) => `[${formatLrcTimestamp(line.timeMs)}]${line.translation!.trim()}`)
+      .join('\n')
+    : undefined;
+
+  return JSON.stringify({
+    songName: track.title,
+    artist: track.artist,
+    ...(track.album ? { album: track.album } : {}),
+    songId: track.trackId,
+    lyricType: 0,
+    lyric,
+    ...(translationLyric ? { translationLyric } : {}),
+    provider: LYRIC_PROVIDER_ID,
+    noLyric: false,
+  });
+}
+
+function estimatePlaybackPosition(snapshot: MediaPlaybackSnapshot, nowMs = Date.now()): number {
+  if (snapshot.status !== 'playing' || snapshot.updatedAtMs <= 0) {
+    return snapshot.positionMs;
+  }
+  const elapsedMs = Math.max(0, nowMs - snapshot.updatedAtMs) * snapshot.playbackRate;
+  const estimated = snapshot.positionMs + elapsedMs;
+  return snapshot.durationMs > 0 ? Math.min(snapshot.durationMs, estimated) : estimated;
+}
 
 export interface NativePlaybackOptions {
   readonly roomName: string;
@@ -29,6 +80,8 @@ export class NativeAudioRenderer {
   private lastDriftPollAt = 0;
   private driftPollInFlight = false;
   private reportedErrorTrackRef: string | null = null;
+  private lyricsTrackRef: string | null = null;
+  private lyricLines: readonly LyricLine[] | null = null;
 
   private readonly session: MediaPlaybackSession;
   private readonly clock: ClockSync;
@@ -85,12 +138,31 @@ export class NativeAudioRenderer {
     }).catch(() => {});
   }
 
+  /** Updates cached LRC metadata and pushes `extras.lyricInfo` to supported Android lock-screen/status-bar consumers. */
+  setLyrics(trackRef: string, lines: readonly LyricLine[]): void {
+    if (this.disposed || !trackRef) return;
+    this.lyricsTrackRef = trackRef;
+    this.lyricLines = lines;
+    if (this.loadedTrackRef !== trackRef) return;
+    const current = this.playback?.current;
+    if (!current || current.track_ref !== trackRef) return;
+    const { roomName } = this.getOptions();
+    const lyricInfo = buildLyricInfoExtra(
+      { trackId: trackRef, title: current.title, artist: current.artist, album: current.album ?? roomName },
+      lines,
+    );
+    void this.session.setMetadata({
+      trackId: trackRef,
+      extras: { lyricInfo },
+    }).catch(() => {});
+  }
+
   get isPersonalPaused(): boolean {
     return this.personalPaused;
   }
 
   getPositionMs(): number {
-    return estimateMediaPlaybackPosition(this.session.state.getSnapshot());
+    return estimatePlaybackPosition(this.session.state.getSnapshot());
   }
 
   render(playback: Playback, forceSync = false): void {
@@ -110,6 +182,8 @@ export class NativeAudioRenderer {
         this.loadedTrackRef = null;
         this.loadedStreamUrl = null;
         this.reportedErrorTrackRef = null;
+        this.lyricsTrackRef = null;
+        this.lyricLines = null;
         void this.session.stop().catch(() => {});
       }
       return;
@@ -121,35 +195,16 @@ export class NativeAudioRenderer {
     }
 
     const mediaChanged = current.track_ref !== this.loadedTrackRef || streamUrl !== this.loadedStreamUrl;
+    if (this.lyricsTrackRef !== null && this.lyricsTrackRef !== current.track_ref) {
+      this.lyricsTrackRef = null;
+      this.lyricLines = null;
+    }
     const { roomName, canControl, volume, muted } = this.getOptions();
-    const artworkUrl = current.cover_url
-      ? resolveHttpUrl(this.httpBase, current.cover_url)
-      : null;
     const shouldBeMs = shouldBePositionMs(playback, this.clock.serverNow());
 
     if (shouldBeMs < 0) {
       if (mediaChanged) {
-        this.loadedTrackRef = current.track_ref;
-        this.loadedStreamUrl = streamUrl;
-        this.loadedCanControl = canControl;
-        this.reportedErrorTrackRef = null;
-        void this.session.setTrack({
-          trackId: current.track_ref,
-          url: streamUrl,
-          title: current.title,
-          artist: current.artist,
-          album: current.album ?? roomName,
-          artworkUrl,
-          durationMs: current.duration_ms,
-          positionMs: 0,
-          playing: false,
-          playbackRate: playback.rate || 1,
-          volume,
-          muted,
-          canNext: canControl,
-          canPrevious: false,
-          canSeek: canControl,
-        }).catch(() => {});
+        this.loadTrack(playback, streamUrl, 0, false);
       } else {
         void this.session.pause().catch(() => {});
       }
@@ -166,27 +221,7 @@ export class NativeAudioRenderer {
 
     const shouldPlay = playback.playing && !this.personalPaused;
     if (mediaChanged) {
-      this.loadedTrackRef = current.track_ref;
-      this.loadedStreamUrl = streamUrl;
-      this.loadedCanControl = canControl;
-      this.reportedErrorTrackRef = null;
-      void this.session.setTrack({
-        trackId: current.track_ref,
-        url: streamUrl,
-        title: current.title,
-        artist: current.artist,
-        album: current.album ?? roomName,
-        artworkUrl,
-        durationMs: current.duration_ms,
-        positionMs: Math.max(0, shouldBeMs),
-        playing: shouldPlay,
-        playbackRate: playback.rate || 1,
-        volume,
-        muted,
-        canNext: canControl,
-        canPrevious: false,
-        canSeek: canControl,
-      }).catch(() => {});
+      this.loadTrack(playback, streamUrl, Math.max(0, shouldBeMs), shouldPlay);
       return;
     }
 
@@ -273,6 +308,8 @@ export class NativeAudioRenderer {
     this.loadedTrackRef = null;
     this.loadedStreamUrl = null;
     this.reportedErrorTrackRef = null;
+    this.lyricsTrackRef = null;
+    this.lyricLines = null;
   }
 
   dispose(): void {
@@ -287,6 +324,43 @@ export class NativeAudioRenderer {
     this.playback = null;
     this.loadedTrackRef = null;
     this.loadedStreamUrl = null;
+    this.lyricsTrackRef = null;
+    this.lyricLines = null;
+  }
+
+  private loadTrack(playback: Playback, streamUrl: string, positionMs: number, playing: boolean): void {
+    const current = playback.current;
+    if (!current) return;
+    const { roomName, canControl, volume, muted } = this.getOptions();
+    const album = current.album ?? roomName;
+    const artworkUrl = current.cover_url ? resolveHttpUrl(this.httpBase, current.cover_url) : null;
+    const lyricInfo = this.lyricsTrackRef === current.track_ref && this.lyricLines
+      ? buildLyricInfoExtra({ trackId: current.track_ref, title: current.title, artist: current.artist, album }, this.lyricLines)
+      : null;
+
+    this.loadedTrackRef = current.track_ref;
+    this.loadedStreamUrl = streamUrl;
+    this.loadedCanControl = canControl;
+    this.reportedErrorTrackRef = null;
+
+    void this.session.setTrack({
+      trackId: current.track_ref,
+      url: streamUrl,
+      title: current.title,
+      artist: current.artist,
+      album,
+      artworkUrl,
+      durationMs: current.duration_ms,
+      positionMs,
+      playing,
+      playbackRate: playback.rate || 1,
+      volume,
+      muted,
+      canNext: canControl,
+      canPrevious: false,
+      canSeek: canControl,
+      ...(lyricInfo ? { extras: { lyricInfo } } : {}),
+    }).catch(() => {});
   }
 
   private startLeadPlayback(expectedTrackRef: string): void {
