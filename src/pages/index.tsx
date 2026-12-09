@@ -30,9 +30,11 @@ export interface YuzuPageInject {
     state: ObservableSource<YuzuControllerState>;
     hydrated: ObservableSource<boolean>;
     route: ObservableSource<RouteLocation>;
+    roomsOpenSignal: ObservableSource<number>;
   };
   controller: YuzuControllerActions;
   onOpenAdmin: () => void;
+  onOpenSettings: () => void;
   navigate: (next: ShellRoute) => void;
   replace: (next: ShellRoute) => void;
   back: () => void;
@@ -54,8 +56,10 @@ export function YuzuJukeboxPage({
   useState: useControllerState,
   useHydrated,
   useRoute,
+  useRoomsOpenSignal,
   controller: ctrl,
   onOpenAdmin,
+  onOpenSettings,
   navigate,
   replace,
   back,
@@ -64,6 +68,7 @@ export function YuzuJukeboxPage({
   const state = useControllerState();
   const hydrated = useHydrated();
   const route = parseShellRoute(useRoute().params);
+  const roomsOpenTick = useRoomsOpenSignal();
   const connectionDrafts = useConnectionDrafts(settings, storeActions, hydrated);
   const draftServerUrl = connectionDrafts.serverUrl;
   const draftNickname = connectionDrafts.nickname;
@@ -191,13 +196,14 @@ export function YuzuJukeboxPage({
         replace={replace}
         back={back}
         onOpenAdmin={onOpenAdmin}
-        onOpenSettings={() => ctrl.setSettingsModalOpen(true)}
+        onOpenSettings={onOpenSettings}
         volume={settings.volume}
         muted={settings.muted}
         setVolume={ctrl.setVolume}
         setMuted={ctrl.setMuted}
         searchProvider={settings.searchProvider}
         setSearchProvider={storeActions.setSearchProvider}
+        roomsOpenTick={roomsOpenTick}
       />
 
       <ResponsiveModal

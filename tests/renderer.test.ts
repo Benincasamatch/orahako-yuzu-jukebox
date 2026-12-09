@@ -62,6 +62,17 @@ describe('renderer personal pause', () => {
     } finally { renderer.dispose(); }
   });
 
+  it('applies local calibration when media becomes ready', () => {
+    const audio = new TestAudio();
+    const renderer = rendererFor(audio);
+    try {
+      renderer.setPlaybackOffsetMs(250);
+      renderer.render(playback('calibrated'));
+      audio.dispatchEvent(new Event('loadedmetadata'));
+      assert.equal(audio.currentTime, 0.25);
+    } finally { renderer.dispose(); }
+  });
+
   it('reports audio failures as a translatable error code', () => {
     const audio = new TestAudio();
     const errors: string[] = [];

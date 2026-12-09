@@ -5,6 +5,7 @@ import {
   EmptyHeader,
   EmptyMedia,
   EmptyTitle,
+  FilterChips,
   Input,
   ResponsiveModal,
   ResponsiveModalBody,
@@ -16,11 +17,12 @@ import {
   Spinner,
   Switch,
 } from '@orahako/ui-primitives';
-import { ArrowLeft, BookOpen, Disc3, Search } from 'lucide-react';
+import { ArrowLeft, BookOpen, Disc3, Search, Sparkles } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
-import { formatDurationMs, resolveHttpUrl } from '../config';
+import { SimilarTracksModal, type SimilarTarget } from '../components/similar-modal';
 import { TrackRow } from '../components/track-row';
+import { resolveHttpUrl } from '../config';
 import type {
   ArtistProfile,
   PlaylistInfo,
@@ -57,7 +59,7 @@ export function SearchView(props: ViewProps) {
   const { t, state, ctrl, route, replace, back, navigate, onNeedRoom, setSearchProvider } = props;
   const [queryDraft, setQueryDraft] = useState(route.query);
   const [providerDraft, setProviderState] = useState(props.searchProvider);
-  const [category, setCategory] = useState<SearchCategory | 'all'>('all');
+  const [category, setCategory] = useState<SearchCategory>('song');
   const [buckets, setBuckets] = useState<Partial<Record<SearchCategory, Bucket>>>({});
   const [searching, setSearching] = useState(false);
   const [drillTracks, setDrillTracks] = useState<SearchTrackItem[]>([]);
@@ -65,7 +67,7 @@ export function SearchView(props: ViewProps) {
   const [profile, setProfile] = useState<ArtistProfile | null>(null);
   const [albums, setAlbums] = useState<SearchEntity[]>([]);
   const [albumsHasMore, setAlbumsHasMore] = useState(false);
-  const [similar, setSimilar] = useState<SearchTrackItem[]>([]);
+  const [similarTarget, setSimilarTarget] = useState<SimilarTarget | null>(null);
   const [importTarget, setImportTarget] = useState<SearchEntity | null>(null);
   const [importName, setImportName] = useState('');
   const [importBind, setImportBind] = useState(true);
@@ -87,7 +89,7 @@ export function SearchView(props: ViewProps) {
   const artistDetail = detail?.kind === 'artist' ? detail : null;
 
   useEffect(() => {
-    setCategory((current) => (current === 'all' || supported.includes(current) ? current : 'all'));
+    setCategory((current) => (supported.includes(current) ? current : (supported[0] ?? 'song')));
   }, [supportedKey]);
 
   const changeProvider = (next: string) => {
@@ -110,7 +112,7 @@ export function SearchView(props: ViewProps) {
       setSearching(false);
       return;
     }
-    const categories = category === 'all' ? supported : [category];
+    const categories = [category];
     setSearching(true);
     void Promise.all(categories.map(async (next) => (next === 'song'
       ? { category: next, tracks: await ctrl.searchTracks(query, provider, { offset: 0, limit: SEARCH_PAGE_SIZE }), entities: [] as SearchEntity[] }
@@ -139,7 +141,6 @@ export function SearchView(props: ViewProps) {
       setProfile(null);
       setAlbums([]);
       setAlbumsHasMore(false);
-      setSimilar([]);
       return;
     }
     const request = ++version.current;
@@ -149,7 +150,6 @@ export function SearchView(props: ViewProps) {
     setProfile(null);
     setAlbums([]);
     setAlbumsHasMore(false);
-    setSimilar([]);
     const load = async () => {
       if (artistDetail) {
         const nextProfile = await ctrl.artistProfile(artistDetail.name, { provider });
@@ -194,15 +194,10 @@ export function SearchView(props: ViewProps) {
     };
   }, [ctrl, provider, entityDetail?.category, entityDetail?.id, artistDetail?.name, providerInfo?.capabilities?.entity_albums]);
 
-  const bucketEntries = Object.entries(buckets) as Array<[SearchCategory, Bucket]>;
   const visibleTracks = entityDetail || artistDetail
     ? drillTracks
-    : category === 'all'
-      ? bucketEntries.flatMap(([, bucket]) => bucket.tracks)
-      : buckets[category]?.tracks ?? [];
-  const visibleEntities = category === 'all'
-    ? bucketEntries.flatMap(([, bucket]) => bucket.entities)
-    : buckets[category]?.entities ?? [];
+    : buckets[category]?.tracks ?? [];
+  const visibleEntities = buckets[category]?.entities ?? [];
   const seenEntities = new Set<string>();
   const entities = visibleEntities.filter((entity) => {
     const key = `${entity.type}:${entity.entity_id ?? entity.name ?? ''}`;
@@ -210,9 +205,8 @@ export function SearchView(props: ViewProps) {
     seenEntities.add(key);
     return true;
   });
-  const topEntity = entityDetail || artistDetail ? null : entities[0];
-  const topTrack = topEntity ? null : visibleTracks[0];
   const drilled = Boolean(entityDetail || artistDetail);
+  const anyTrackCover = visibleTracks.some((track) => Boolean(track.cover_url));
   const refs = visibleTracks.map((track) => track.track_ref);
 
   useEffect(() => {
@@ -302,14 +296,10 @@ export function SearchView(props: ViewProps) {
     }
   };
 
-  const openSimilar = async (track: SearchTrackItem) => {
+  const openSimilar = (track: SearchTrackItem) => {
     const prefix = `${provider}:`;
     if (!track.track_ref.startsWith(prefix)) return;
-    try {
-      setSimilar(await ctrl.similarTracks(provider, track.track_ref.slice(prefix.length)));
-    } catch (error) {
-      toast.error(errorText(error));
-    }
+    setSimilarTarget({ provider, trackId: track.track_ref.slice(prefix.length), title: track.title });
   };
 
   const submitImport = async () => {
@@ -334,6 +324,7 @@ export function SearchView(props: ViewProps) {
       key={`${track.track_ref}:${index}`}
       index={index + 1}
       cover={track.cover_url ? resolveHttpUrl(state.serverUrl, track.cover_url) : undefined}
+      hideEmptyCover={!anyTrackCover}
       title={track.title}
       artist={track.artist}
       durationMs={track.duration_ms}
@@ -343,8 +334,18 @@ export function SearchView(props: ViewProps) {
       onAdd={() => enqueue.enqueue(track.track_ref)}
       labels={{ add: t('shellAddToQueue') }}
       trailing={providerInfo?.capabilities?.similar ? (
-        <Button variant="ghost" size="icon-sm" aria-label={t('libSimilar')} title={t('libSimilar')} onClick={() => void openSimilar(track)}>
-          <Disc3 className="h-3.5 w-3.5" />
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          className="rounded-full"
+          aria-label={t('libSimilar')}
+          title={t('libSimilar')}
+          onClick={(event) => {
+            event.stopPropagation();
+            openSimilar(track);
+          }}
+        >
+          <Sparkles className="h-3.5 w-3.5" />
         </Button>
       ) : undefined}
     />
@@ -362,41 +363,50 @@ export function SearchView(props: ViewProps) {
       }}
     >
       <form
-        className="flex min-w-0 flex-wrap gap-2"
+        className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-center"
         onSubmit={(event) => {
           event.preventDefault();
           submit();
         }}
       >
-        <ResponsiveSelect
-          title={t('shellSearchProvider')}
-          ariaLabel={t('shellSearchProvider')}
-          value={provider}
-          onValueChange={changeProvider}
-          items={state.providers.map((item) => ({ value: item.id, label: item.name }))}
-          placeholder={t('libNoProvider')}
-        />
-        <Input
-          className="min-w-0 flex-1"
-          value={queryDraft}
-          aria-label={t('searchPlaceholder')}
-          placeholder={t('searchPlaceholder')}
-          onChange={(event) => setQueryDraft(event.target.value)}
-        />
-        <Button type="submit" className="shrink-0" disabled={!provider || !queryDraft.trim() || searching}>
-          {searching ? <Spinner className="h-4 w-4" /> : <Search className="h-4 w-4" />}
-          <span className="ml-1.5">{t('searchAction')}</span>
-        </Button>
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          <div className="relative min-w-0 flex-1">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              className="w-full rounded-xl pl-9"
+              value={queryDraft}
+              aria-label={t('searchPlaceholder')}
+              placeholder={t('searchPlaceholder')}
+              onChange={(event) => setQueryDraft(event.target.value)}
+            />
+          </div>
+          <Button type="submit" className="shrink-0 rounded-xl" disabled={!provider || !queryDraft.trim() || searching}>
+            {searching ? <Spinner className="h-4 w-4" /> : t('searchAction')}
+          </Button>
+        </div>
+        {state.providers.length > 1 && (
+          <div className="shrink-0 sm:w-40">
+            <ResponsiveSelect
+              title={t('shellSearchProvider')}
+              ariaLabel={t('shellSearchProvider')}
+              value={provider}
+              onValueChange={changeProvider}
+              items={state.providers.map((item) => ({ value: item.id, label: item.name }))}
+              placeholder={t('libNoProvider')}
+            />
+          </div>
+        )}
       </form>
 
-      {!drilled && route.query && (
-        <div className="flex flex-wrap gap-1.5">
-          {(['all', ...supported] as const).map((value) => (
-            <Button key={value} size="sm" variant={category === value ? 'default' : 'outline'} onClick={() => setCategory(value)}>
-              {t(CATEGORY_KEYS[value])}
-            </Button>
-          ))}
-        </div>
+      {!drilled && route.query && supported.length > 1 && (
+        <FilterChips
+          value={category}
+          onChange={(next) => setCategory(next as SearchCategory)}
+          items={supported.map((value) => ({
+            value,
+            label: t(CATEGORY_KEYS[value]),
+          }))}
+        />
       )}
 
       {drilled && (
@@ -413,39 +423,6 @@ export function SearchView(props: ViewProps) {
             <YuzuRadioForEntity source={`${provider}:${remoteSource.spec}:${entityDetail.id}`} props={props} />
           )}
         </div>
-      )}
-
-      {!drilled && route.query && topEntity && (
-        <section className="flex min-w-0 flex-col gap-2">
-          <h3 className="text-sm font-medium text-muted-foreground">{t('shellTopResult')}</h3>
-          <button
-            type="button"
-            onClick={() => openEntity(topEntity)}
-            className="flex min-w-0 items-center gap-3 rounded-xl border border-border bg-card p-3 text-left hover:bg-muted/40"
-          >
-            {topEntity.cover_url
-              ? <img className="h-14 w-14 shrink-0 rounded-lg object-cover" src={resolveHttpUrl(state.serverUrl, topEntity.cover_url)} alt="" />
-              : <span className="grid h-14 w-14 shrink-0 place-items-center rounded-lg bg-muted text-muted-foreground"><Disc3 className="h-6 w-6" /></span>}
-            <span className="min-w-0 flex-1">
-              <span className="block truncate font-semibold text-foreground">{topEntity.name}</span>
-              <span className="block truncate text-[13px] text-muted-foreground">{t(CATEGORY_KEYS[topEntity.type])}{topEntity.detail ? ` · ${topEntity.detail}` : ''}</span>
-            </span>
-          </button>
-        </section>
-      )}
-      {!drilled && route.query && !topEntity && topTrack && (
-        <section className="flex min-w-0 flex-col gap-2">
-          <h3 className="text-sm font-medium text-muted-foreground">{t('shellTopResult')}</h3>
-          <TrackRow
-            cover={topTrack.cover_url ? resolveHttpUrl(state.serverUrl, topTrack.cover_url) : undefined}
-            title={topTrack.title}
-            artist={topTrack.artist}
-            durationMs={topTrack.duration_ms}
-            onOpen={() => enqueue.enqueue(topTrack.track_ref)}
-            onAdd={() => enqueue.enqueue(topTrack.track_ref)}
-            labels={{ add: t('shellAddToQueue') }}
-          />
-        </section>
       )}
 
       {!drilled && entities.length > 0 && (
@@ -487,17 +464,8 @@ export function SearchView(props: ViewProps) {
       {drilled && drillHasMore && (
         <Button variant="outline" disabled={searching} onClick={() => void loadMoreDrill()}>{t('shellLoadMore')}</Button>
       )}
-      {!drilled && category !== 'all' && buckets[category]?.hasMore && (
+      {!drilled && buckets[category]?.hasMore && (
         <Button variant="outline" disabled={searching} onClick={() => void loadMoreCategory(category)}>{t('shellLoadMore')}</Button>
-      )}
-      {!drilled && category === 'all' && (
-        <div className="flex flex-wrap gap-2">
-          {supported.filter((next) => buckets[next]?.hasMore).map((next) => (
-            <Button key={next} variant="outline" size="sm" disabled={searching} onClick={() => void loadMoreCategory(next)}>
-              {t('libLoadMoreCategory', { category: t(CATEGORY_KEYS[next]) })}
-            </Button>
-          ))}
-        </div>
       )}
 
       {artistDetail && albums.length > 0 && (
@@ -524,14 +492,14 @@ export function SearchView(props: ViewProps) {
         </section>
       )}
 
-      {similar.length > 0 && (
-        <section className="flex min-w-0 flex-col gap-2">
-          <h3 className="text-sm font-medium text-muted-foreground">{t('libSimilar')}</h3>
-          <div role="listbox" aria-multiselectable className="overflow-hidden rounded-xl border border-border">
-            {similar.map(renderTrackRow)}
-          </div>
-        </section>
-      )}
+      <SimilarTracksModal
+        t={t}
+        state={state}
+        ctrl={ctrl}
+        target={similarTarget}
+        onClose={() => setSimilarTarget(null)}
+        onEnqueue={(trackRef) => enqueue.enqueue(trackRef)}
+      />
 
       {route.query && !searching && !drilled && visibleTracks.length === 0 && entities.length === 0 && (
         <Empty>

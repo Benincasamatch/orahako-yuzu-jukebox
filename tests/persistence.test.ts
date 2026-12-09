@@ -58,6 +58,7 @@ describe('secure plugin persistence', () => {
       assert.equal(settings.adminPassword, 'existing-admin-password');
       assert.equal(settings.lastRoomId, 'protected-room');
       assert.equal(settings.autoListen, false);
+      assert.equal(settings.playbackOffsetMs, 0);
       assert.deepEqual(settings.formDrafts, {});
       assert.deepEqual(settings.roomPasswords, {});
     } finally {
@@ -96,6 +97,29 @@ describe('secure plugin persistence', () => {
       });
       assert.equal(settings.roomPasswords[roomCredentialKey(DEFAULT_SERVER_URL, 'private')], 'successful-room-password');
       assert.equal(storage.local.size, 0);
+    } finally {
+      restored.dispose();
+    }
+  });
+
+  it('persists local playback calibration and clamps invalid values', async () => {
+    const storage = createStorage();
+    const store = yuzuStore.create(storage.service);
+    await hydrate(store);
+    store.actions.setPlaybackOffsetMs(275);
+    store.dispose();
+    await storage.written;
+
+    const restored = yuzuStore.create(storage.service);
+    try {
+      await hydrate(restored);
+      assert.equal(restored.source.getSnapshot().playbackOffsetMs, 275);
+      restored.actions.setPlaybackOffsetMs(5000);
+      assert.equal(restored.source.getSnapshot().playbackOffsetMs, 2000);
+      restored.actions.setPlaybackOffsetMs(-5000);
+      assert.equal(restored.source.getSnapshot().playbackOffsetMs, -2000);
+      restored.actions.setPlaybackOffsetMs(Number.NaN);
+      assert.equal(restored.source.getSnapshot().playbackOffsetMs, 0);
     } finally {
       restored.dispose();
     }

@@ -1,4 +1,5 @@
 import {
+  createObservableSource,
   definePlugin,
   PLUGIN_API_VERSION,
   validatePluginManifest,
@@ -9,6 +10,7 @@ import manifestJson from '../manifest.json';
 import { YuzuAdminPage } from './admin';
 import { YuzuHttpApi } from './api/http';
 import { YuzuController, type YuzuControllerActions } from './controller';
+import { YuzuHeaderActions } from './header-actions';
 import { yuzuDictionary } from './i18n';
 import { YuzuMiniPlayerOverlay } from './overlay';
 import { YuzuJukeboxPage } from './pages/index';
@@ -183,6 +185,7 @@ export default definePlugin({
       resumeAfterGesture: () => controller.resumeAfterGesture(),
       setVolume: (v) => controller.setVolume(v),
       setMuted: (m) => controller.setMuted(m),
+      setPlaybackOffsetMs: (offset) => controller.setPlaybackOffsetMs(offset),
       setAutoListen: (enabled) => {
         if (enabled) ensureNativeMediaNotificationPermission();
         controller.setAutoListen(enabled);
@@ -196,6 +199,10 @@ export default definePlugin({
     };
 
     const stateObservable = controller.getStateObservable();
+    const roomsOpenSignal = createObservableSource(0);
+    const openRoomsPicker = () => {
+      roomsOpenSignal.set((n) => n + 1);
+    };
     const openJukeboxPage = () => {
       ctx.router.push({ pluginId: manifest.id, pageId: 'index' });
     };
@@ -205,6 +212,13 @@ export default definePlugin({
     };
     const openAdminPage = () => {
       ctx.router.push({ pluginId: manifest.id, pageId: 'admin' });
+    };
+    const openSettingsPage = () => {
+      ctx.router.push({
+        pluginId: 'orahako.settings',
+        pageId: 'category',
+        params: { category: 'yuzu-jukebox' },
+      });
     };
 
     ctx.effect(() =>
@@ -228,9 +242,10 @@ export default definePlugin({
             onRefresh: () => controller.refreshRooms(),
           },
           inject: () => ({
-            hooks: { state: stateObservable, hydrated: store.hydrated, route: ctx.router.current },
+            hooks: { state: stateObservable, hydrated: store.hydrated, route: ctx.router.current, roomsOpenSignal },
             controller: ctrlActions,
             onOpenAdmin: openAdminPage,
+            onOpenSettings: openSettingsPage,
             navigate: (next: ShellRoute) => ctx.router.push({ pluginId: manifest.id, pageId: 'index', params: routeParams(next) }),
             replace: (next: ShellRoute) => ctx.router.replace({ pluginId: manifest.id, pageId: 'index', params: routeParams(next) }),
             back: () => ctx.router.back(),
@@ -288,12 +303,31 @@ export default definePlugin({
           inject: () => ({
             hooks: { state: stateObservable, hydrated: store.hydrated },
             controller: ctrlActions,
-            appearance: ctx.appearance,
             isNative: ctx.native?.isNative ?? false,
+            onOpenAdmin: openAdminPage,
             requestBatteryOptimizationExemption: () => ctx.native!.requestBatteryOptimizationExemption(),
           }),
         },
         YuzuSettingsCategory,
+      ),
+    );
+
+    ctx.effect(() =>
+      ctx.slots.inject('shell.header.actions', () =>
+        ctx.slots.register(
+          {
+            id: 'yuzu-jukebox-header-actions',
+            slot: 'shell.header.actions',
+            page: 'index',
+            dictionary: yuzuDictionary,
+            inject: () => ({
+              hooks: { state: stateObservable },
+              onOpenRooms: openRoomsPicker,
+              onOpenSettings: openSettingsPage,
+            }),
+          },
+          YuzuHeaderActions,
+        ),
       ),
     );
 
@@ -332,6 +366,8 @@ export default definePlugin({
             inject: () => ({
               hooks: { state: stateObservable },
               onOpenPage: openJukeboxPage,
+              onTogglePause: () => ctrlActions.togglePersonalPause(),
+              onResumeAfterGesture: () => ctrlActions.resumeAfterGesture(),
             }),
           },
           YuzuOverviewWidget,

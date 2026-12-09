@@ -250,6 +250,7 @@ export interface YuzuControllerActions {
   resumeAfterGesture(): void;
   setVolume(volume: number): void;
   setMuted(muted: boolean): void;
+  setPlaybackOffsetMs(offsetMs: number): void;
   setAutoListen(enabled: boolean): void;
   setShowMiniPlayer(enabled: boolean): void;
   setSettingsModalOpen(open: boolean): void;
@@ -286,6 +287,8 @@ export class YuzuController {
   private readonly translate: (key: ControllerMessageKey) => string;
   private authSequence = 0;
   private queueSyncTask: Promise<unknown> | null = null;
+  private playbackRecoveryTask: Promise<void> | null = null;
+  private playbackRecoveryTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly hydrationWaiters = new Set<() => void>();
   private mediaTrack: Playback['current'] = null;
   private mediaHasTrack = false;
@@ -512,6 +515,7 @@ export class YuzuController {
       this.syncTimer = null;
     }
     this.joinedRoomId = '';
+    this.cancelPlaybackRecovery();
     this.teardownClient();
     this.queueReplica.reset();
     this.renderer?.dispose();
@@ -574,6 +578,7 @@ export class YuzuController {
     let client = this.client;
     const oldRoomId = this.joinedRoomId;
     this.joinedRoomId = '';
+    this.cancelPlaybackRecovery();
     this.clearRoomState();
     if (oldRoomId) await client.request('room.leave', { room_id: oldRoomId });
     if (client !== this.client || this.disposed || sequence !== this.joinSequence) {
@@ -666,6 +671,7 @@ export class YuzuController {
   }
 
   private clearRoomState(): void {
+    this.cancelPlaybackRecovery();
     this.queueSyncTask = null;
     this.queueReplica.reset();
     this.renderer?.render({ current: null, position_ms: 0, updated_at: Date.now(), playing: false, rate: 1 });
@@ -1197,6 +1203,7 @@ export class YuzuController {
       this.audio.volume = settings.volume;
       this.audio.muted = settings.muted;
     }
+    this.renderer?.setPlaybackOffsetMs(settings.playbackOffsetMs);
     this.setPersonalPaused(!settings.autoListen);
   }
 
@@ -1222,6 +1229,17 @@ export class YuzuController {
     this.nativeRenderer?.setMuted(muted);
     if (this.audio) {
       this.audio.muted = muted;
+    }
+  }
+
+  setPlaybackOffsetMs(offsetMs: number): void {
+    this.store.actions.setPlaybackOffsetMs(offsetMs);
+    const offset = this.store.source.getSnapshot().playbackOffsetMs;
+    this.renderer?.setPlaybackOffsetMs(offset);
+    const playback = this.state.getSnapshot().playback;
+    if (playback) {
+      this.renderer?.render(playback);
+      this.nativeRenderer?.render(playback, true);
     }
   }
 
@@ -1312,11 +1330,15 @@ export class YuzuController {
             canControl: Boolean(currentState.capabilities.controller),
             volume: currentSettings.volume,
             muted: currentSettings.muted,
+            playbackOffsetMs: currentSettings.playbackOffsetMs,
           };
         },
         undefined,
         () => {
           this.patchState({ errorMessage: this.translate('controllerAudioFailed') });
+        },
+        () => {
+          this.recoverPlaybackAfterEnd();
         },
       );
     } else if (this.audio) {
@@ -1500,7 +1522,55 @@ export class YuzuController {
     });
   }
 
+  private cancelPlaybackRecovery(): void {
+    if (this.playbackRecoveryTimer !== null) {
+      clearTimeout(this.playbackRecoveryTimer);
+      this.playbackRecoveryTimer = null;
+    }
+    this.playbackRecoveryTask = null;
+  }
+
+  private recoverPlaybackAfterEnd(attempt = 0): void {
+    const client = this.client;
+    const roomId = this.joinedRoomId;
+    if (!client || !roomId || this.disposed || this.playbackRecoveryTask) return;
+
+    const retryDelaysMs = [600, 1_800];
+    const token = this.store.source.getSnapshot().sessionToken || undefined;
+    const task = this.api.getRoomPlayback(roomId, token)
+      .then((playback) => {
+        if (client !== this.client || roomId !== this.joinedRoomId || this.disposed) return;
+        const current = this.state.getSnapshot().playback;
+        if (current && playback.updated_at < current.updated_at) return;
+        const unchanged = Boolean(
+          current &&
+          current.current?.entry_id === playback.current?.entry_id &&
+          current.updated_at === playback.updated_at &&
+          current.position_ms === playback.position_ms &&
+          current.playing === playback.playing &&
+          current.rate === playback.rate,
+        );
+        if (unchanged) {
+          const delay = retryDelaysMs[attempt];
+          if (delay !== undefined && this.playbackRecoveryTimer === null) {
+            this.playbackRecoveryTimer = setTimeout(() => {
+              this.playbackRecoveryTimer = null;
+              this.recoverPlaybackAfterEnd(attempt + 1);
+            }, delay);
+          }
+          return;
+        }
+        this.handlePlaybackChanged(playback);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (this.playbackRecoveryTask === task) this.playbackRecoveryTask = null;
+      });
+    this.playbackRecoveryTask = task;
+  }
+
   private handlePlaybackChanged(playback: Playback): void {
+    this.cancelPlaybackRecovery();
     this.patchState({ playback });
     this.renderer?.render(playback);
     this.nativeRenderer?.render(playback);

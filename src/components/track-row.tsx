@@ -1,10 +1,13 @@
 import { Button } from '@orahako/ui-primitives';
 import { Disc3, Heart, Plus } from 'lucide-react';
+import { useState } from 'react';
 import { formatDurationMs } from '../config';
 
 export interface TrackRowProps {
   index?: number;
   cover?: string;
+  /** Hide the 40x40 artwork slot when `cover` is absent (e.g. providers without search covers). */
+  hideEmptyCover?: boolean;
   title: string;
   artist: string;
   durationMs?: number;
@@ -30,6 +33,7 @@ export interface TrackRowProps {
 export function TrackRow({
   index,
   cover,
+  hideEmptyCover = false,
   title,
   artist,
   durationMs,
@@ -45,6 +49,8 @@ export function TrackRow({
   trailing,
   labels,
 }: TrackRowProps) {
+  const [imgFailed, setImgFailed] = useState(false);
+  const showImage = Boolean(cover && !imgFailed);
   const meta = [artist, durationMs ? formatDurationMs(durationMs) : '', requester ? `· ${requester}` : '']
     .filter(Boolean)
     .join(' · ');
@@ -69,15 +75,23 @@ export function TrackRow({
           {String(index).padStart(2, '0')}
         </span>
       )}
-      <div className="h-10 w-10 shrink-0 overflow-hidden rounded-md bg-muted">
-        {cover ? (
-          <img src={cover} alt="" className="h-full w-full object-cover" loading="lazy" />
-        ) : (
-          <div className="flex h-full w-full items-center justify-center text-muted-foreground">
-            <Disc3 className="h-4 w-4" />
-          </div>
-        )}
-      </div>
+      {(showImage || !hideEmptyCover) && (
+        <div className="h-10 w-10 shrink-0 overflow-hidden rounded-md bg-muted">
+          {showImage ? (
+            <img
+              src={cover}
+              alt=""
+              className="h-full w-full object-cover"
+              loading="lazy"
+              onError={() => setImgFailed(true)}
+            />
+          ) : (
+            <div className="flex h-full w-full items-center justify-center text-muted-foreground">
+              <Disc3 className="h-4 w-4" />
+            </div>
+          )}
+        </div>
+      )}
       <div className="min-w-0 flex-1">
         <p className="truncate text-[14px] font-medium text-foreground">{title}</p>
         <p className="truncate text-[12px] text-muted-foreground">{meta}</p>

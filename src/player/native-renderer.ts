@@ -1,4 +1,4 @@
-import type { MediaPlaybackSession, MediaPlaybackSnapshot } from '@orahako/sdk';
+import type { MediaPlaybackSession, MediaPlaybackSnapshot, MediaPlaybackStatus } from '@orahako/sdk';
 import { resolveHttpUrl } from '../config.ts';
 import type { ClockSync } from '../protocol/clock';
 import type { Playback } from '../protocol/types';
@@ -9,7 +9,9 @@ import {
 import type { LyricLine } from './lyrics.ts';
 
 const LEAD_START_TOLERANCE_MS = 150;
+const SEEK_ALIGN_TOLERANCE_MS = 150;
 const DRIFT_SAMPLE_INTERVAL_MS = 5_000;
+const SEEK_SETTLE_MS = 1_000;
 const LYRIC_PROVIDER_ID = 'community.yuzu-jukebox';
 
 function formatLrcTimestamp(ms: number): string {
@@ -66,6 +68,7 @@ export interface NativePlaybackOptions {
   readonly canControl: boolean;
   readonly volume: number;
   readonly muted: boolean;
+  readonly playbackOffsetMs: number;
 }
 
 export class NativeAudioRenderer {
@@ -82,12 +85,16 @@ export class NativeAudioRenderer {
   private reportedErrorTrackRef: string | null = null;
   private lyricsTrackRef: string | null = null;
   private lyricLines: readonly LyricLine[] | null = null;
+  private pendingPlayingAlignRef: string | null = null;
+  private lastSeekAt = 0;
+  private lastNativeStatus: MediaPlaybackStatus | null = null;
 
   private readonly session: MediaPlaybackSession;
   private readonly clock: ClockSync;
   private readonly corrector: DriftCorrector;
   private readonly getOptions: () => NativePlaybackOptions;
   private readonly onPlaybackError?: (code: 'audio_load_failed') => void;
+  private readonly onEnded?: () => void;
   private readonly unsubscribeState: () => void;
 
   constructor(
@@ -97,6 +104,7 @@ export class NativeAudioRenderer {
     getOptions: () => NativePlaybackOptions,
     corrector = new DriftCorrector(),
     onPlaybackError?: (code: 'audio_load_failed') => void,
+    onEnded?: () => void,
   ) {
     this.session = session;
     this.clock = clock;
@@ -104,13 +112,31 @@ export class NativeAudioRenderer {
     this.getOptions = getOptions;
     this.corrector = corrector;
     this.onPlaybackError = onPlaybackError;
+    this.onEnded = onEnded;
     this.unsubscribeState = this.session.state.subscribe(() => {
       if (this.disposed) return;
       const snap = this.session.state.getSnapshot();
       const activeRef = this.loadedTrackRef;
+      const previousStatus = this.lastNativeStatus;
+      this.lastNativeStatus = snap.status;
       if (snap.status === 'error' && activeRef && this.reportedErrorTrackRef !== activeRef) {
         this.reportedErrorTrackRef = activeRef;
         this.onPlaybackError?.('audio_load_failed');
+      }
+      if (snap.status === 'ended' && activeRef && previousStatus !== 'ended') {
+        this.onEnded?.();
+      }
+      if (snap.status === 'playing' && activeRef && this.pendingPlayingAlignRef === activeRef) {
+        this.pendingPlayingAlignRef = null;
+        const playback = this.playback;
+        if (playback?.playing && !this.personalPaused) {
+          const shouldBeMs = this.targetPositionMs(playback);
+          const actualMs = estimatePlaybackPosition(snap);
+          if (shouldBeMs >= 0 && Math.abs(actualMs - shouldBeMs) > SEEK_ALIGN_TOLERANCE_MS) {
+            this.lastSeekAt = Date.now();
+            void this.session.seekTo(Math.max(0, shouldBeMs)).catch(() => {});
+          }
+        }
       }
     });
   }
@@ -174,7 +200,10 @@ export class NativeAudioRenderer {
       ? resolveHttpUrl(this.httpBase, current.stream_url)
       : null;
 
-    const initialIntents = this.corrector.onPlayback(playback, this.clock.serverNow());
+    const timelineChanged = this.playback !== null && this.playback.updated_at !== playback.updated_at;
+    const offsetMs = this.getOptions().playbackOffsetMs;
+    const calibrated = offsetMs === 0 ? playback : { ...playback, position_ms: playback.position_ms + offsetMs };
+    const initialIntents = this.corrector.onPlayback(calibrated, this.clock.serverNow());
     this.playback = playback;
 
     if (current === null || streamUrl === null) {
@@ -184,6 +213,7 @@ export class NativeAudioRenderer {
         this.reportedErrorTrackRef = null;
         this.lyricsTrackRef = null;
         this.lyricLines = null;
+        this.pendingPlayingAlignRef = null;
         void this.session.stop().catch(() => {});
       }
       return;
@@ -199,8 +229,8 @@ export class NativeAudioRenderer {
       this.lyricsTrackRef = null;
       this.lyricLines = null;
     }
-    const { roomName, canControl, volume, muted } = this.getOptions();
-    const shouldBeMs = shouldBePositionMs(playback, this.clock.serverNow());
+    const { canControl } = this.getOptions();
+    const shouldBeMs = this.targetPositionMs(playback);
 
     if (shouldBeMs < 0) {
       if (mediaChanged) {
@@ -235,11 +265,16 @@ export class NativeAudioRenderer {
 
     if (shouldPlay) {
       const snap = this.session.state.getSnapshot();
-      const needsSeek = forceSync || initialIntents.some((intent) => intent.type === 'seek');
+      const actualMs = estimatePlaybackPosition(snap);
+      const drifted = Math.abs(actualMs - shouldBeMs) > SEEK_ALIGN_TOLERANCE_MS;
+      const needsSeek = forceSync || (timelineChanged && drifted) || initialIntents.some((intent) => intent.type === 'seek');
       if (snap.status !== 'playing' && snap.status !== 'buffering') {
         void this.session.play(Math.max(0, shouldBeMs)).catch(() => {});
-      } else if (needsSeek) {
+      } else if (needsSeek && snap.status === 'playing') {
+        this.lastSeekAt = Date.now();
         void this.session.seekTo(Math.max(0, shouldBeMs)).catch(() => {});
+      } else if (needsSeek) {
+        this.pendingPlayingAlignRef = current.track_ref;
       }
     } else {
       const snap = this.session.state.getSnapshot();
@@ -251,14 +286,17 @@ export class NativeAudioRenderer {
 
   tick(): void {
     if (this.disposed || this.personalPaused || this.loadedTrackRef === null) return;
-    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
     const playback = this.playback;
     if (!playback || !playback.playing || !playback.current) return;
     const snap = this.session.state.getSnapshot();
     if (snap.status !== 'playing') return;
 
     const now = Date.now();
-    if (this.driftPollInFlight || now - this.lastDriftPollAt < DRIFT_SAMPLE_INTERVAL_MS) return;
+    if (
+      this.driftPollInFlight ||
+      now - this.lastDriftPollAt < DRIFT_SAMPLE_INTERVAL_MS ||
+      now - this.lastSeekAt < SEEK_SETTLE_MS
+    ) return;
     this.lastDriftPollAt = now;
     this.driftPollInFlight = true;
     const expectedRef = playback.current.track_ref;
@@ -274,8 +312,10 @@ export class NativeAudioRenderer {
         ) {
           return;
         }
-        const intents = this.corrector.sample(fresh.positionMs, true, this.clock.serverNow());
+        const sampledPositionMs = estimatePlaybackPosition(fresh);
+        const intents = this.corrector.sample(sampledPositionMs, true, this.clock.serverNow());
         for (const intent of intents) {
+          this.lastSeekAt = Date.now();
           void this.session.seekTo(Math.max(0, intent.ms)).catch(() => {});
         }
       })
@@ -310,6 +350,7 @@ export class NativeAudioRenderer {
     this.reportedErrorTrackRef = null;
     this.lyricsTrackRef = null;
     this.lyricLines = null;
+    this.pendingPlayingAlignRef = null;
   }
 
   dispose(): void {
@@ -326,6 +367,12 @@ export class NativeAudioRenderer {
     this.loadedStreamUrl = null;
     this.lyricsTrackRef = null;
     this.lyricLines = null;
+    this.pendingPlayingAlignRef = null;
+    this.lastNativeStatus = null;
+  }
+
+  private targetPositionMs(playback: Playback): number {
+    return shouldBePositionMs(playback, this.clock.serverNow()) + this.getOptions().playbackOffsetMs;
   }
 
   private loadTrack(playback: Playback, streamUrl: string, positionMs: number, playing: boolean): void {
@@ -342,6 +389,8 @@ export class NativeAudioRenderer {
     this.loadedStreamUrl = streamUrl;
     this.loadedCanControl = canControl;
     this.reportedErrorTrackRef = null;
+    this.pendingPlayingAlignRef = current.track_ref;
+    this.lastDriftPollAt = 0;
 
     void this.session.setTrack({
       trackId: current.track_ref,
@@ -377,7 +426,7 @@ export class NativeAudioRenderer {
     ) {
       return;
     }
-    const shouldBeMs = shouldBePositionMs(playback, this.clock.serverNow());
+    const shouldBeMs = this.targetPositionMs(playback);
     const startAt = shouldBeMs > LEAD_START_TOLERANCE_MS ? shouldBeMs : 0;
     void this.session.play(startAt).catch(() => {});
   }

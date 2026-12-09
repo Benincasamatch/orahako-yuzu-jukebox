@@ -4,6 +4,7 @@ import type {
   AuthOk,
   LyricsResponse,
   OidcConfig,
+  Playback,
   RadioCatalogItem,
   RoomCapabilities,
   RoomSummary,
@@ -118,6 +119,14 @@ export class YuzuHttpApi {
       }
     }
     return raw as RoomCapabilities;
+  }
+
+  async getRoomPlayback(roomId: string, token?: string): Promise<Playback> {
+    const raw = await this.getJson<{ playback: Playback }>(
+      `/api/v1/rooms/${encodeURIComponent(roomId)}/state`,
+      token,
+    );
+    return raw.playback;
   }
 
   async listProviders(token?: string): Promise<SearchProvider[]> {

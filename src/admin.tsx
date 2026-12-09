@@ -18,7 +18,14 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+  FilterChips,
   GroupedList,
+  GroupedListItem,
   ResponsiveSelect,
   SwipeableTabsPanels,
   Spinner,
@@ -28,7 +35,7 @@ import {
   TabsList,
   TabsTrigger,
 } from '@orahako/ui-primitives';
-import { Copy, ExternalLink, Plus, RefreshCw, Settings2, Trash2, Users } from 'lucide-react';
+import { Copy, ExternalLink, History, KeyRound, LogOut, MoreHorizontal, Plus, RefreshCw, Settings2, Trash2, Users } from 'lucide-react';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { toast } from 'sonner';
 import { toDataURL } from 'qrcode';
@@ -328,14 +335,46 @@ function PlayerTelemetry({ t, ctrl, player, refresh }: { t: AdminT; ctrl: YuzuCo
   </div>;
 }
 
-function ExternalBindingPanel({ t, ctrl }: { t: AdminT; ctrl: YuzuControllerActions }) {
+function ExternalBindingModal({ t, ctrl, open, onOpenChange }: {
+  t: AdminT;
+  ctrl: YuzuControllerActions;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}) {
   const [code, setCode] = useState<ExternalBindingCode | null>(null);
   const [busy, setBusy] = useState(false);
   const issue = async () => {
     setBusy(true);
     try { setCode(await ctrl.issueExternalBindingCode()); } catch (error) { toast.error(error instanceof Error ? error.message : String(error)); } finally { setBusy(false); }
   };
-  return <Card className="border-border bg-card"><CardContent className="flex flex-col gap-2 p-3"><p className="text-[15px] font-semibold">{t('adminExternalBinding')}</p><p className="text-sm text-muted-foreground">{t('adminExternalBindingHint')}</p><Button variant="outline" disabled={busy} onClick={() => void issue()}>{busy && <Spinner className="mr-2 h-4 w-4" />}{t('adminIssueBindingCode')}</Button>{code && <><p className="break-all rounded-lg bg-muted p-3 font-mono text-lg">{code.code}</p><p className="text-xs text-muted-foreground">{t('adminCodeExpires', { time: formatTime(code.expires_at) })}</p><CopySecretButton t={t} value={code.code} /></>}</CardContent></Card>;
+  return (
+    <ResponsiveModal open={open} onOpenChange={onOpenChange}>
+      <ResponsiveModalContent>
+        <ResponsiveModalHeader>
+          <ResponsiveModalTitle>{t('adminExternalBinding')}</ResponsiveModalTitle>
+          <ResponsiveModalDescription>{t('adminExternalBindingHint')}</ResponsiveModalDescription>
+        </ResponsiveModalHeader>
+        <ResponsiveModalBody className="flex flex-col gap-3">
+          {code && (
+            <div className="flex flex-col gap-2 rounded-xl bg-muted/50 p-3.5 text-center">
+              <p className="break-all font-mono text-2xl font-semibold tracking-widest text-foreground">{code.code}</p>
+              <p className="text-xs text-muted-foreground">{t('adminCodeExpires', { time: formatTime(code.expires_at) })}</p>
+              <div className="flex justify-center pt-1">
+                <CopySecretButton t={t} value={code.code} />
+              </div>
+            </div>
+          )}
+        </ResponsiveModalBody>
+        <ResponsiveModalFooter>
+          <Button variant="outline" onClick={() => onOpenChange(false)}>{t('adminClose')}</Button>
+          <Button disabled={busy} onClick={() => void issue()}>
+            {busy && <Spinner className="mr-2 h-4 w-4" />}
+            {t('adminIssueBindingCode')}
+          </Button>
+        </ResponsiveModalFooter>
+      </ResponsiveModalContent>
+    </ResponsiveModal>
+  );
 }
 
 function CredentialNameEditor({ t, name, label, draftKey, save }: {
@@ -1799,38 +1838,70 @@ function AdminPage({ t, ctrl, state }: { t: AdminT; ctrl: YuzuControllerActions;
     }
   };
 
+  const [bindingOpen, setBindingOpen] = useState(false);
+
   return (
     <div
-      className="mx-auto flex w-full min-w-0 max-w-4xl flex-col gap-3 px-3 pt-3 font-sans antialiased sm:px-4"
+      className="flex w-full min-w-0 flex-col gap-4 font-sans antialiased"
       style={{
         paddingBottom:
           'calc(var(--mobile-bottom-nav-height, 0px) + var(--safe-area-inset-bottom, 0px) + 5rem)',
       }}
     >
-      <Card className="border-border bg-card">
-        <CardContent className="flex flex-wrap items-center justify-between gap-3 p-3">
-          <div className="min-w-0">
-            <h1 className="text-[17px] font-semibold text-foreground">{t('adminTitle')}</h1>
-            <p className="break-all text-[13px] text-muted-foreground">
-              {state.serverUrl.replace(/^https?:\/\//, '')}
-              {state.identity ? ` · ${state.identity.name}` : ''}
-            </p>
-          </div>
+      {/* Frameless compact admin header bar */}
+      <div className="flex min-w-0 items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-2">
           {isAdmin && (
-            <div className="flex min-w-0 flex-wrap items-center gap-2">
-              <Badge variant="default">{t('adminBadge')}</Badge>
-              <Button variant="outline" size="sm" onClick={() => void loadRooms()} disabled={loading}>
+            <Badge variant="secondary" className="shrink-0 bg-primary/12 text-primary dark:bg-primary/18">
+              {t('adminBadge')}
+            </Badge>
+          )}
+          <p className="min-w-0 truncate text-xs text-muted-foreground">
+            {state.identity ? state.identity.name : state.serverUrl.replace(/^https?:\/\//, '')}
+          </p>
+        </div>
+        <div className="flex shrink-0 items-center gap-1">
+          {state.identity?.kind === 'oidc' && (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-8 gap-1 rounded-full px-2.5 text-xs"
+              onClick={() => setBindingOpen(true)}
+            >
+              <KeyRound className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">{t('adminExternalBinding')}</span>
+            </Button>
+          )}
+          {isAdmin && (
+            <>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                className="rounded-full"
+                aria-label={t('adminRefresh')}
+                onClick={() => void loadRooms()}
+                disabled={loading}
+              >
                 {loading ? <Spinner className="h-4 w-4" /> : <RefreshCw className="h-4 w-4" />}
               </Button>
-              <Button variant="outline" size="sm" onClick={() => void logout()}>
-                {t('adminLogout')}
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                className="rounded-full text-muted-foreground hover:text-destructive"
+                aria-label={t('adminLogout')}
+                title={t('adminLogout')}
+                onClick={() => void logout()}
+              >
+                <LogOut className="h-4 w-4" />
               </Button>
-            </div>
+            </>
           )}
-        </CardContent>
-      </Card>
+        </div>
+      </div>
 
-      {state.identity?.kind === 'oidc' && <ExternalBindingPanel t={t} ctrl={ctrl} />}
+      {state.identity?.kind === 'oidc' && (
+        <ExternalBindingModal t={t} ctrl={ctrl} open={bindingOpen} onOpenChange={setBindingOpen} />
+      )}
 
       {!isAdmin ? (
         <Card className="border-border bg-card">
@@ -1935,25 +2006,23 @@ function AdminPage({ t, ctrl, state }: { t: AdminT; ctrl: YuzuControllerActions;
         </Card>
       ) : (
         <>
-          <Tabs value={activeAdminTab} onValueChange={setAdminTab} swipeable={false} haptics={false} className="min-h-0 min-w-0 gap-3">
-            <TabsList className="grid h-auto w-full grid-cols-2 gap-1 p-1 sm:flex sm:flex-wrap">
-              {adminTabs.map((tab) => (
-                <TabsTrigger key={tab.value} value={tab.value} className="min-w-0 whitespace-normal px-2 py-2 text-center text-[13px] leading-snug">
-                  {tab.label}
-                </TabsTrigger>
-              ))}
-            </TabsList>
+          <Tabs value={activeAdminTab} onValueChange={setAdminTab} swipeable={false} haptics={false} className="min-h-0 min-w-0 gap-4">
+            <FilterChips
+              value={activeAdminTab}
+              onChange={setAdminTab}
+              items={adminTabs}
+            />
             <SwipeableTabsPanels values={adminTabs.map((tab) => tab.value)} value={activeAdminTab} onValueChange={setAdminTab} className="min-w-0">
               {canManageMedia && <TabsContent value="media"><MediaPanel t={t} ctrl={ctrl} /></TabsContent>}
               {canManageMedia && <TabsContent value="playlists"><PlaylistsPanel t={t} ctrl={ctrl} /></TabsContent>}
               {canManageRooms && <TabsContent value="players"><PlayersPanel t={t} ctrl={ctrl} rooms={rooms} /></TabsContent>}
               {canManageRooms && <TabsContent value="integrations"><IntegrationsPanel t={t} ctrl={ctrl} /></TabsContent>}
               {canManageRooms && <TabsContent value="rooms" className="flex flex-col gap-3">
-          <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center justify-between gap-2">
             <p className="text-[13px] font-medium text-muted-foreground">
               {t('adminRooms', { count: String(rooms.length) })}
             </p>
-            <Button size="sm" onClick={() => setEditorRoom('new')}>
+            <Button size="sm" className="rounded-full" onClick={() => setEditorRoom('new')}>
               <Plus className="mr-1.5 h-4 w-4" />
               {t('adminNewRoom')}
             </Button>
@@ -1964,65 +2033,84 @@ function AdminPage({ t, ctrl, state }: { t: AdminT; ctrl: YuzuControllerActions;
               <Spinner className="h-5 w-5" />
             </div>
           ) : rooms.length === 0 ? (
-            <Card className="border-border bg-card">
-              <CardContent className="py-8 text-center text-sm text-muted-foreground">
-                {t('adminNoRooms')}
-              </CardContent>
-            </Card>
+            <div className="rounded-2xl bg-card/60 py-8 text-center text-sm text-muted-foreground">
+              {t('adminNoRooms')}
+            </div>
           ) : (
-            rooms.map((room) => (
-              <Card key={room.id} className="border-border bg-card">
-                <CardContent className="flex flex-col gap-2.5 p-3">
-                  <div className="flex min-w-0 flex-wrap items-start justify-between gap-3">
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate text-[15px] font-semibold text-foreground">{room.name}</p>
-                      <p className="truncate text-[13px] text-muted-foreground">
-                        {room.id} · {t('adminListeners', { count: String(room.listener_count ?? 0) })}
-                      </p>
-                    </div>
-                    <Badge variant={accessModeOf(room) === 'open' ? 'secondary' : 'outline'}>
-                      {accessModeOf(room) === 'open'
-                        ? t('adminModeOpen')
-                        : accessModeOf(room) === 'static_password'
-                          ? t('adminModePassword')
-                          : t('adminModeRotating')}
-                    </Badge>
-                  </div>
-
-                  <p className="truncate text-[13px] text-muted-foreground">
-                    {room.now_playing ? `${room.now_playing.title} · ${room.now_playing.artist}` : t('idle')}
-                  </p>
-
-                  <div className="flex flex-wrap gap-2">
-                    <Button variant="outline" size="sm" onClick={() => setEditorRoom(room)}>
-                      <Settings2 className="mr-1.5 h-3.5 w-3.5" />
-                      {t('adminEdit')}
-                    </Button>
-                    <Button variant="outline" size="sm" onClick={() => setHistoryRoom(room)}>
-                      {t('adminHistory')}
-                    </Button>
-                    <Button variant="outline" size="sm" onClick={() => setGrantsRoom(room)}>
-                      <Users className="mr-1.5 h-3.5 w-3.5" />
-                      {t('adminGrants')}
-                    </Button>
-                    {accessModeOf(room) === 'rotating_code' && (
-                      <Button variant="outline" size="sm" onClick={() => void openAccessCode(room)}>
-                        {t('adminAccessCode')}
-                      </Button>
+            <GroupedList inset="edge">
+              {rooms.map((room) => {
+                const mode = accessModeOf(room);
+                const modeLabel = mode === 'open'
+                  ? t('adminModeOpen')
+                  : mode === 'static_password'
+                    ? t('adminModePassword')
+                    : t('adminModeRotating');
+                return (
+                  <GroupedListItem
+                    key={room.id}
+                    onClick={() => setEditorRoom(room)}
+                    title={(
+                      <span className="flex min-w-0 items-center gap-2">
+                        <span className="truncate">{room.name}</span>
+                        <Badge variant={mode === 'open' ? 'secondary' : 'outline'} className="shrink-0 text-[10px]">
+                          {modeLabel}
+                        </Badge>
+                      </span>
                     )}
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      className="text-destructive"
-                      onClick={() => setDeleteTarget(room)}
-                    >
-                      <Trash2 className="mr-1.5 h-3.5 w-3.5" />
-                      {t('adminDelete')}
-                    </Button>
-                  </div>
-                </CardContent>
-              </Card>
-            ))
+                    description={(
+                      <span className="flex flex-col gap-0.5">
+                        <span className="truncate">
+                          {room.id} · {t('adminListeners', { count: String(room.listener_count ?? 0) })}
+                        </span>
+                        {room.now_playing && (
+                          <span className="truncate opacity-80">
+                            ♪ {room.now_playing.title} · {room.now_playing.artist}
+                          </span>
+                        )}
+                      </span>
+                    )}
+                    trailing={(
+                      <DropdownMenu>
+                        <DropdownMenuTrigger asChild>
+                          <Button
+                            variant="ghost"
+                            size="icon-sm"
+                            className="rounded-full"
+                            aria-label={t('adminEdit')}
+                            onClick={(event) => event.stopPropagation()}
+                          >
+                            <MoreHorizontal className="h-4 w-4" />
+                          </Button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end" onClick={(event) => event.stopPropagation()}>
+                          <DropdownMenuItem onSelect={() => setEditorRoom(room)}>
+                            <Settings2 className="mr-2 h-4 w-4" />{t('adminEdit')}
+                          </DropdownMenuItem>
+                          <DropdownMenuItem onSelect={() => setHistoryRoom(room)}>
+                            <History className="mr-2 h-4 w-4" />{t('adminHistory')}
+                          </DropdownMenuItem>
+                          <DropdownMenuItem onSelect={() => setGrantsRoom(room)}>
+                            <Users className="mr-2 h-4 w-4" />{t('adminGrants')}
+                          </DropdownMenuItem>
+                          {mode === 'rotating_code' && (
+                            <DropdownMenuItem onSelect={() => void openAccessCode(room)}>
+                              <KeyRound className="mr-2 h-4 w-4" />{t('adminAccessCode')}
+                            </DropdownMenuItem>
+                          )}
+                          <DropdownMenuSeparator />
+                          <DropdownMenuItem
+                            className="text-destructive focus:text-destructive"
+                            onSelect={() => setDeleteTarget(room)}
+                          >
+                            <Trash2 className="mr-2 h-4 w-4" />{t('adminDelete')}
+                          </DropdownMenuItem>
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+                    )}
+                  />
+                );
+              })}
+            </GroupedList>
           )}
               </TabsContent>}
             </SwipeableTabsPanels>

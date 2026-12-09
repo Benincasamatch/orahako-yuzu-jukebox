@@ -96,7 +96,7 @@ export function QueueList({ t, state, ctrl, onChooseRoom, scrollRef }: QueueList
         </div>
       )}
 
-      <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+      <div ref={scroller} data-vaul-no-drag="" className="yuzu-thin-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain touch-pan-y">
         {current && (() => {
           const coverSrc = current.cover_url ? resolveHttpUrl(state.serverUrl, current.cover_url) : '';
           return (
