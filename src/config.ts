@@ -1,5 +1,6 @@
 export const DEFAULT_SERVER_URL = 'https://jukebox.yuna.welain.com';
 export const DEFAULT_SERVER_URLS: readonly string[] = [DEFAULT_SERVER_URL];
+export const MAX_CUSTOM_SERVERS = 20;
 
 export function normalizeHttpBase(rawUrl: string): string {
   const trimmed = rawUrl.trim().replace(/\/+$/, '');
@@ -10,6 +11,44 @@ export function normalizeHttpBase(rawUrl: string): string {
     return trimmed;
   }
   return `https://${trimmed}`;
+}
+
+export function isValidServerUrl(rawUrl: string): boolean {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(normalizeHttpBase(trimmed));
+    return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.hostname.length > 0;
+  } catch {
+    return false;
+  }
+}
+
+export function sanitizeCustomServers(rawList: unknown, alsoInclude?: string): string[] {
+  const seen = new Set<string>(DEFAULT_SERVER_URLS);
+  const result: string[] = [];
+  const candidates: unknown[] = [
+    ...(Array.isArray(rawList) ? rawList : []),
+    ...(alsoInclude !== undefined ? [alsoInclude] : []),
+  ];
+  for (const item of candidates) {
+    if (typeof item !== 'string' || !isValidServerUrl(item)) continue;
+    const normalized = normalizeHttpBase(item);
+    if (seen.has(normalized)) continue;
+    seen.add(normalized);
+    result.push(normalized);
+    if (result.length >= MAX_CUSTOM_SERVERS) break;
+  }
+  return result;
+}
+
+export function formatServerLabel(serverUrl: string): string {
+  try {
+    const parsed = new URL(normalizeHttpBase(serverUrl));
+    return parsed.host || serverUrl;
+  } catch {
+    return serverUrl.replace(/^https?:\/\//i, '');
+  }
 }
 
 export function roomCredentialKey(serverUrl: string, roomId: string): string {

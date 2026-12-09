@@ -9,17 +9,17 @@ import {
   ResponsiveModalFooter,
   ResponsiveModalHeader,
   ResponsiveModalTitle,
-  ResponsiveSelect,
   Spinner,
   Switch,
 } from '@orahako/ui-primitives';
 import { Copy, ExternalLink, LockKeyhole, LogIn } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
-import { DEFAULT_SERVER_URLS, normalizeHttpBase, roomCredentialKey } from '../config';
+import { normalizeHttpBase, roomCredentialKey } from '../config';
 import type { YuzuControllerActions, YuzuControllerState } from '../controller';
 import type { YuzuDictionary } from '../i18n';
 import type { OidcConfig, OidcDeviceAuthorization, RoomSummary } from '../protocol/types';
+import { ServerUrlField } from '../server-url-field';
 import { parseShellRoute, type ShellRoute } from '../shell/route';
 import { JukeboxShell } from '../shell/view';
 import type { yuzuStore } from '../store';
@@ -211,16 +211,17 @@ export function YuzuJukeboxPage({
           </ResponsiveModalHeader>
           <ResponsiveModalBody className="flex flex-col gap-4">
             <fieldset disabled={!hydrated} className="contents">
-              <div className="flex flex-col gap-1.5">
-                <label className="text-[13px] font-medium text-foreground">{t('serverUrl')}</label>
-                <ResponsiveSelect
-                  value={DEFAULT_SERVER_URLS.some((url) => url === normalizeHttpBase(draftServerUrl)) ? normalizeHttpBase(draftServerUrl) : 'custom'}
-                  onValueChange={(value) => setDraftServerUrl(value === 'custom' ? '' : value)}
-                  items={[...DEFAULT_SERVER_URLS.map((url) => ({ value: url, label: new URL(url).hostname })), { value: 'custom', label: t('customServer') }]}
-                  ariaLabel={t('serverUrl')}
-                />
-                <Input type="url" name="jukebox-server" autoComplete="url" value={draftServerUrl} onChange={(event) => setDraftServerUrl(event.target.value)} placeholder="https://jukebox.yuna.welain.com" />
-              </div>
+              <ServerUrlField
+                t={t}
+                serverUrl={draftServerUrl}
+                customServers={settings.customServers}
+                onChange={setDraftServerUrl}
+                onRemoveCustomServer={storeActions.removeCustomServer}
+                labelClassName="text-[13px] font-medium text-foreground"
+                inputName="jukebox-server"
+                inputAutoComplete="url"
+                placeholder="https://jukebox.yuna.welain.com"
+              />
               <div className="flex flex-col gap-1.5">
                 <label className="text-[13px] font-medium text-foreground">{t('nickname')}</label>
                 <Input name="jukebox-nickname" autoComplete="nickname" value={draftNickname} onChange={(event) => setDraftNickname(event.target.value)} placeholder="Orahako" />

@@ -57,6 +57,7 @@ describe('secure plugin persistence', () => {
       assert.equal(settings.sessionToken, 'existing-token');
       assert.equal(settings.adminPassword, 'existing-admin-password');
       assert.equal(settings.lastRoomId, 'protected-room');
+      assert.equal(settings.autoListen, false);
       assert.deepEqual(settings.formDrafts, {});
       assert.deepEqual(settings.roomPasswords, {});
     } finally {
@@ -246,6 +247,54 @@ describe('secure plugin persistence', () => {
       assert.equal(Object.hasOwn(store.source.getSnapshot().formDrafts, 'admin.room'), false);
     } finally {
       store.dispose();
+    }
+  });
+
+  it('remembers non-default custom server URLs across reloads and allows removing them', async () => {
+    const storage = createStorage(JSON.stringify({
+      version: 2,
+      state: {
+        serverUrl: 'https://legacy.example.com:8443/',
+        customServers: [DEFAULT_SERVER_URL, 'not a valid url://', 'https://first.example.test/'],
+      },
+    }));
+    const store = yuzuStore.create(storage.service);
+    try {
+      await hydrate(store);
+      assert.equal(store.source.getSnapshot().serverUrl, 'https://legacy.example.com:8443');
+      assert.deepEqual(store.source.getSnapshot().customServers, [
+        'https://first.example.test',
+        'https://legacy.example.com:8443',
+      ]);
+
+      store.actions.setServerUrl('https://second.example.test/');
+      store.actions.setServerUrl(DEFAULT_SERVER_URL);
+      store.actions.rememberCustomServer('https://first.example.test/');
+      assert.deepEqual(store.source.getSnapshot().customServers, [
+        'https://first.example.test',
+        'https://second.example.test',
+        'https://legacy.example.com:8443',
+      ]);
+
+      store.actions.removeCustomServer('https://second.example.test/');
+      assert.deepEqual(store.source.getSnapshot().customServers, [
+        'https://first.example.test',
+        'https://legacy.example.com:8443',
+      ]);
+    } finally {
+      store.dispose();
+    }
+    await storage.written;
+
+    const reloaded = yuzuStore.create(storage.service);
+    try {
+      await hydrate(reloaded);
+      assert.deepEqual(reloaded.source.getSnapshot().customServers, [
+        'https://first.example.test',
+        'https://legacy.example.com:8443',
+      ]);
+    } finally {
+      reloaded.dispose();
     }
   });
 });

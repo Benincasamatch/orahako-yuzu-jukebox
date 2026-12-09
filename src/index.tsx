@@ -23,11 +23,11 @@ const manifest = validatePluginManifest(manifestJson);
 export default definePlugin({
   manifest,
   inject: ['ui', 'slots', 'settings', 'router', 'i18n', 'storage', 'http'] as const,
-  optionalInject: ['overview', 'native', 'appearance', 'haptics'] as const,
+  optionalInject: ['overview', 'native', 'appearance', 'haptics', 'mediaPlayback'] as const,
   apply(
     ctx: ScopedPluginContext<
       readonly ['ui', 'slots', 'settings', 'router', 'i18n', 'storage', 'http'],
-      readonly ['overview', 'native', 'appearance', 'haptics']
+      readonly ['overview', 'native', 'appearance', 'haptics', 'mediaPlayback']
     >,
   ) {
     if (manifest.apiVersion !== PLUGIN_API_VERSION) {
@@ -38,8 +38,14 @@ export default definePlugin({
     ctx.effect(() => () => store.dispose());
 
     const api = new YuzuHttpApi(ctx.http, () => store.source.getSnapshot().serverUrl);
-    const controller = new YuzuController(store, api, (key) => ctx.i18n.t(key));
+    const controller = new YuzuController(store, api, (key) => ctx.i18n.t(key), ctx.mediaPlayback);
     ctx.effect(() => () => controller.dispose());
+    let notificationPermissionRequested = false;
+    const ensureNativeMediaNotificationPermission = () => {
+      if (notificationPermissionRequested || !ctx.mediaPlayback?.isAvailable()) return;
+      notificationPermissionRequested = true;
+      void ctx.native?.requestNotificationPermission().catch(() => {});
+    };
 
     const withActivity = async <T,>(key: string, work: () => Promise<T>): Promise<T> => {
       const task = ctx.http.activity.beginTask({ label: ctx.i18n.t(key), total: 1 });
@@ -170,12 +176,17 @@ export default definePlugin({
       stopRadio: () => controller.stopRadio(),
       togglePersonalPause: () => {
         controller.togglePersonalPause();
-        ctx.haptics?.perform(controller.getStateObservable().getSnapshot().personalPaused ? 'toggleOff' : 'toggleOn');
+        const paused = controller.getStateObservable().getSnapshot().personalPaused;
+        if (!paused) ensureNativeMediaNotificationPermission();
+        ctx.haptics?.perform(paused ? 'toggleOff' : 'toggleOn');
       },
       resumeAfterGesture: () => controller.resumeAfterGesture(),
       setVolume: (v) => controller.setVolume(v),
       setMuted: (m) => controller.setMuted(m),
-      setAutoListen: (enabled) => controller.setAutoListen(enabled),
+      setAutoListen: (enabled) => {
+        if (enabled) ensureNativeMediaNotificationPermission();
+        controller.setAutoListen(enabled);
+      },
       setShowMiniPlayer: (enabled) => controller.setShowMiniPlayer(enabled),
       setSettingsModalOpen: (open) => controller.setSettingsModalOpen(open),
       setFullscreenPlayerOpen: (open) => controller.setFullscreenPlayerOpen(open),

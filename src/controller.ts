@@ -1,4 +1,10 @@
-import { createObservableSource, type MutableObservableSource, type ObservableSource } from '@orahako/sdk';
+import {
+  createObservableSource,
+  type MediaPlaybackSession,
+  type MutableObservableSource,
+  type ObservableSource,
+  type PluginMediaPlaybackService,
+} from '@orahako/sdk';
 import { YuzuAdminApi } from './api/admin.ts';
 import { YuzuLibraryApi } from './api/library.ts';
 import { YuzuHttpApi } from './api/http.ts';
@@ -9,6 +15,7 @@ import {
 } from './auth/oidcDevice.ts';
 import { DEFAULT_SERVER_URL, deriveWsBase, normalizeHttpBase, resolveHttpUrl, roomCredentialKey } from './config.ts';
 import { activeLineIndex, parseLrc, type LyricLine } from './player/lyrics.ts';
+import { NativeAudioRenderer } from './player/native-renderer.ts';
 import { AudioRenderer } from './player/renderer.ts';
 import { shouldBePositionMs } from './player/drift.ts';
 import { YuzuClient, type ConnStatus } from './protocol/client.ts';
@@ -118,7 +125,7 @@ const INITIAL_STATE: YuzuControllerState = {
   radioCatalog: [],
   lyrics: [],
   lyricsTrackRef: '',
-  personalPaused: false,
+  personalPaused: true,
   autoplayBlocked: false,
   isOnJukeboxPage: false,
   errorMessage: '',
@@ -268,6 +275,11 @@ export class YuzuController {
   private clientUnsubscribers: Array<() => void> = [];
   private audio: HTMLAudioElement | null = null;
   private renderer: AudioRenderer | null = null;
+  private nativeRenderer: NativeAudioRenderer | null = null;
+  private readonly mediaPlayback?: PluginMediaPlaybackService;
+  private mediaSession: MediaPlaybackSession | null = null;
+  private mediaPlaybackActionUnsub: (() => void) | null = null;
+  private mediaPlaybackInterruptedUnsub: (() => void) | null = null;
   private syncTimer: ReturnType<typeof setInterval> | null = null;
   private joinedRoomId = '';
   private disposed = false;
@@ -279,10 +291,16 @@ export class YuzuController {
   private mediaHasTrack = false;
   private mediaCanSkip = false;
 
-  constructor(store: YuzuStoreHandle, api: YuzuHttpApi, translate: (key: ControllerMessageKey) => string) {
+  constructor(
+    store: YuzuStoreHandle,
+    api: YuzuHttpApi,
+    translate: (key: ControllerMessageKey) => string,
+    mediaPlayback?: PluginMediaPlaybackService,
+  ) {
     this.store = store;
     this.api = api;
     this.translate = translate;
+    this.mediaPlayback = mediaPlayback;
     this.adminApi = new YuzuAdminApi(
       this.api.http,
       () => this.store.source.getSnapshot().serverUrl,
@@ -304,7 +322,43 @@ export class YuzuController {
     this.adminApi.setUnauthorizedHandler(onUnauthorized);
     this.libraryApi.setUnauthorizedHandler(onUnauthorized);
 
-    if (typeof Audio !== 'undefined') {
+    if (this.mediaPlayback?.isAvailable()) {
+      this.mediaSession = this.mediaPlayback.createSession({ id: 'yuzu-jukebox' });
+      this.mediaPlaybackActionUnsub = this.mediaSession.onAction((event) => {
+        if (this.disposed) return;
+        const current = this.state.getSnapshot();
+        switch (event.action) {
+          case 'play':
+            if (current.personalPaused || current.autoplayBlocked) {
+              this.setPersonalPaused(false);
+            }
+            break;
+          case 'pause':
+          case 'stop':
+            if (!current.personalPaused) {
+              this.setPersonalPaused(true);
+            }
+            break;
+          case 'next':
+            if (current.capabilities.controller) {
+              void this.skipRoom().catch((error: unknown) => this.patchState({ errorMessage: this.formatError(error) }));
+            }
+            break;
+          case 'seek':
+            if (current.capabilities.controller && event.positionMs !== undefined) {
+              void this.seekRoom(event.positionMs).catch((error: unknown) => this.patchState({ errorMessage: this.formatError(error) }));
+            }
+            break;
+        }
+      });
+      this.mediaPlaybackInterruptedUnsub = this.mediaSession.onInterrupted(() => {
+        if (this.disposed) return;
+        this.nativeRenderer?.handleInterrupted();
+        if (!this.state.getSnapshot().personalPaused) {
+          this.patchState({ personalPaused: true });
+        }
+      });
+    } else if (typeof Audio !== 'undefined') {
       this.audio = new Audio();
       this.audio.volume = initialSettings.volume;
       this.audio.muted = initialSettings.muted;
@@ -410,6 +464,7 @@ export class YuzuController {
     }
 
     const settings = this.store.source.getSnapshot();
+    this.store.actions.rememberCustomServer(settings.serverUrl);
     this.patchState({ serverUrl: settings.serverUrl, errorMessage: '' });
 
     const client = this.ensureClient(settings.serverUrl);
@@ -461,6 +516,8 @@ export class YuzuController {
     this.queueReplica.reset();
     this.renderer?.dispose();
     this.renderer = null;
+    this.nativeRenderer?.dispose();
+    this.nativeRenderer = null;
     this.patchState({
       connStatus: 'offline',
       identity: null,
@@ -529,6 +586,8 @@ export class YuzuController {
       this.teardownClient(false);
       this.renderer?.dispose();
       this.renderer = null;
+      this.nativeRenderer?.dispose();
+      this.nativeRenderer = null;
       client = this.ensureClient(serverUrl);
       this.setPersonalPaused(paused);
       await client.connect();
@@ -571,9 +630,15 @@ export class YuzuController {
       const token = this.store.source.getSnapshot().sessionToken || undefined;
       try {
         const capabilities = await this.api.getRoomCapabilities(roomId, token);
-        if (client === this.client && sequence === this.joinSequence) this.patchState({ capabilities });
+        if (client === this.client && sequence === this.joinSequence) {
+          this.patchState({ capabilities });
+          this.nativeRenderer?.syncCapabilities();
+        }
       } catch {
-        if (client === this.client && sequence === this.joinSequence) this.patchState({ capabilities: {} });
+        if (client === this.client && sequence === this.joinSequence) {
+          this.patchState({ capabilities: {} });
+          this.nativeRenderer?.syncCapabilities();
+        }
       }
     } catch (error) {
       pending.snapshot.abort(error instanceof Error ? error : new Error(String(error)));
@@ -604,6 +669,7 @@ export class YuzuController {
     this.queueSyncTask = null;
     this.queueReplica.reset();
     this.renderer?.render({ current: null, position_ms: 0, updated_at: Date.now(), playing: false, rate: 1 });
+    this.nativeRenderer?.render({ current: null, position_ms: 0, updated_at: Date.now(), playing: false, rate: 1 });
     this.patchState({ currentRoomId: '', currentRoomName: '', capabilities: {}, playback: null, queue: [], queueReady: false, listeners: [], radio: null, lyrics: [], lyricsTrackRef: '' });
   }
 
@@ -1115,8 +1181,10 @@ export class YuzuController {
   private setPersonalPaused(paused: boolean): void {
     if (paused) {
       this.renderer?.pausePersonal();
+      this.nativeRenderer?.pausePersonal();
     } else if (this.state.getSnapshot().personalPaused) {
       this.renderer?.resumePersonal();
+      this.nativeRenderer?.resumePersonal();
     } else {
       this.renderer?.resumeAfterGesture();
     }
@@ -1142,6 +1210,7 @@ export class YuzuController {
     this.store.actions.setVolume(volume);
     const clamped = this.store.source.getSnapshot().volume;
     this.renderer?.setVolume(clamped);
+    this.nativeRenderer?.setVolume(clamped);
     if (this.audio) {
       this.audio.volume = clamped;
     }
@@ -1150,6 +1219,7 @@ export class YuzuController {
   setMuted(muted: boolean): void {
     this.store.actions.setMuted(muted);
     this.renderer?.setMuted(muted);
+    this.nativeRenderer?.setMuted(muted);
     if (this.audio) {
       this.audio.muted = muted;
     }
@@ -1191,7 +1261,13 @@ export class YuzuController {
     const playback = state.playback;
     if (!playback || !playback.current) return 0;
     const serverNow = this.client ? this.client.clock.serverNow() : Date.now();
-    const raw = state.personalPaused && this.audio ? this.audio.currentTime * 1000 : shouldBePositionMs(playback, serverNow);
+    const raw = state.personalPaused
+      ? (this.nativeRenderer
+        ? this.nativeRenderer.getPositionMs()
+        : this.audio
+          ? this.audio.currentTime * 1000
+          : shouldBePositionMs(playback, serverNow))
+      : shouldBePositionMs(playback, serverNow);
     return Math.max(0, Math.min(playback.current.duration_ms || raw, raw));
   }
 
@@ -1205,6 +1281,12 @@ export class YuzuController {
     if (this.disposed) return;
     this.disconnect();
     this.disposed = true;
+    this.mediaPlaybackActionUnsub?.();
+    this.mediaPlaybackActionUnsub = null;
+    this.mediaPlaybackInterruptedUnsub?.();
+    this.mediaPlaybackInterruptedUnsub = null;
+    void this.mediaSession?.dispose().catch(() => {});
+    this.mediaSession = null;
     for (const finish of this.hydrationWaiters) finish();
     this.clearMediaSession();
     this.audio = null;
@@ -1217,7 +1299,27 @@ export class YuzuController {
     const client = new YuzuClient({ url: wsUrl });
     this.client = client;
 
-    if (this.audio) {
+    if (this.mediaSession) {
+      this.nativeRenderer = new NativeAudioRenderer(
+        this.mediaSession,
+        client.clock,
+        serverUrl,
+        () => {
+          const currentState = this.state.getSnapshot();
+          const currentSettings = this.store.source.getSnapshot();
+          return {
+            roomName: currentState.currentRoomName || currentState.currentRoomId || 'Yuzu Jukebox',
+            canControl: Boolean(currentState.capabilities.controller),
+            volume: currentSettings.volume,
+            muted: currentSettings.muted,
+          };
+        },
+        undefined,
+        () => {
+          this.patchState({ errorMessage: this.translate('controllerAudioFailed') });
+        },
+      );
+    } else if (this.audio) {
       this.renderer = new AudioRenderer(
         this.audio,
         client.clock,
@@ -1236,6 +1338,7 @@ export class YuzuController {
     if (this.syncTimer === null) {
       this.syncTimer = setInterval(() => {
         this.renderer?.tick();
+        this.nativeRenderer?.tick();
         this.syncMediaSession();
       }, 500);
     }
@@ -1400,6 +1503,7 @@ export class YuzuController {
   private handlePlaybackChanged(playback: Playback): void {
     this.patchState({ playback });
     this.renderer?.render(playback);
+    this.nativeRenderer?.render(playback);
     this.syncMediaSession();
 
     const trackRef = playback.current?.track_ref ?? '';
@@ -1441,7 +1545,7 @@ export class YuzuController {
   }
 
   private syncMediaSession(): void {
-    if (this.disposed || typeof navigator === 'undefined' || !navigator.mediaSession) return;
+    if (this.disposed || this.mediaPlayback?.isAvailable() || typeof navigator === 'undefined' || !navigator.mediaSession) return;
     const session = navigator.mediaSession;
     const state = this.state.getSnapshot();
     const playback = state.playback;

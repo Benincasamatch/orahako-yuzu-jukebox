@@ -1,6 +1,16 @@
 import assert from 'node:assert/strict';
 import { describe, it, type TestContext } from 'node:test';
-import type { HttpRequest, PluginHttpService, PluginStorageService } from '@orahako/sdk';
+import {
+  createObservableSource,
+  type HttpRequest,
+  type MediaPlaybackActionEvent,
+  type MediaPlaybackSession,
+  type MediaPlaybackSnapshot,
+  type MediaPlaybackTrackSpec,
+  type PluginHttpService,
+  type PluginMediaPlaybackService,
+  type PluginStorageService,
+} from '@orahako/sdk';
 import { YuzuController } from '../src/controller.ts';
 import { YuzuHttpApi } from '../src/api/http.ts';
 import type { TransportLike } from '../src/protocol/client.ts';
@@ -63,7 +73,7 @@ function trackPlayback(roomId: string): Playback {
   };
 }
 
-function fixture(context: TestContext, store = yuzuStore.create()) {
+function fixture(context: TestContext, store = yuzuStore.create(), mediaPlayback?: PluginMediaPlaybackService) {
   const audio = new TestAudio();
   const handlers = new Map<MediaSessionAction, MediaSessionActionHandler | null>();
   const media = {
@@ -132,7 +142,7 @@ function fixture(context: TestContext, store = yuzuStore.create()) {
     return { status: httpStatus, headers: {}, url: request.url, text: async () => JSON.stringify(data), arrayBuffer: async () => new ArrayBuffer(0) };
   } } as PluginHttpService;
   const api = new YuzuHttpApi(http, () => store.source.getSnapshot().serverUrl);
-  const controller = new YuzuController(store, api, (key) => key);
+  const controller = new YuzuController(store, api, (key) => key, mediaPlayback);
   context.after(() => { controller.dispose(); store.dispose(); });
   return {
     audio, handlers, media, requests, sockets, store, api, controller, revocations, reply, broadcast, snapshots,
@@ -145,6 +155,17 @@ function fixture(context: TestContext, store = yuzuStore.create()) {
 async function turn(): Promise<void> { await new Promise<void>((resolve) => setImmediate(resolve)); }
 
 describe('controller lifecycle', () => {
+  it('defaults to not auto-listening when entering a room without stored settings', async (context) => {
+    const test = fixture(context);
+    assert.equal(test.store.source.getSnapshot().autoListen, false);
+    assert.equal(test.controller.state.getSnapshot().personalPaused, true);
+    await test.controller.connectAndJoin({ roomId: 'room' });
+    assert.equal(test.controller.state.getSnapshot().personalPaused, true);
+    assert.equal(test.audio.paused, true);
+    assert.equal(test.audio.plays, 0);
+    assert.equal(test.media.playbackState, 'paused');
+  });
+
   it('applies hydrated autoListen=false before creating the playback renderer', async (context) => {
     const stored = deferred<string | null>();
     const area = { getItem: () => stored.promise, setItem: async () => {}, removeItem: async () => {} };
@@ -176,6 +197,7 @@ describe('controller lifecycle', () => {
   it('uses resolved artwork and idempotent local media controls with the paused audio position', async (context) => {
     context.mock.timers.enable({ apis: ['setInterval'] });
     const test = fixture(context);
+    test.store.actions.setAutoListen(true);
     await test.controller.connectAndJoin({ serverUrl: 'https://music.example.org', roomId: 'room' });
     assert.equal(test.media.metadata?.artwork[0].src, 'https://music.example.org/cover.jpg');
     test.handlers.get('pause')?.({ action: 'pause' });
@@ -213,6 +235,7 @@ describe('controller lifecycle', () => {
 
   it('leaves the old room before installing a new pending snapshot and ignores old broadcasts', async (context) => {
     const test = fixture(context);
+    test.store.actions.setAutoListen(true);
     await test.controller.connectAndJoin({ roomId: 'old' });
     test.controller.togglePersonalPause();
     const oldMessage = test.sockets.at(-1)!.onmessage!;
@@ -416,5 +439,126 @@ describe('controller lifecycle', () => {
     assert.equal(test.controller.state.getSnapshot().fullscreenPlayerOpen, true);
     test.controller.setOnJukeboxPage(false);
     assert.equal(test.controller.state.getSnapshot().fullscreenPlayerOpen, false);
+  });
+
+  it('routes playback and system media controls to native mediaPlayback session when available', async (context) => {
+    const state = createObservableSource<MediaPlaybackSnapshot>({
+      status: 'idle', positionMs: 0, durationMs: 0, playbackRate: 1, volume: 1, muted: false, loop: false, updatedAtMs: 0,
+    });
+    const calls: Array<{ method: string; arg?: unknown }> = [];
+    const actionListeners = new Set<(event: MediaPlaybackActionEvent) => void>();
+    const interruptedListeners = new Set<() => void>();
+    let active = false;
+    const session: MediaPlaybackSession = {
+      id: 'yuzu-jukebox',
+      state,
+      isActive: () => active,
+      async setTrack(spec: MediaPlaybackTrackSpec) {
+        active = true;
+        calls.push({ method: 'setTrack', arg: spec });
+        const next: MediaPlaybackSnapshot = {
+          status: spec.playing === false ? 'paused' : 'playing',
+          positionMs: spec.positionMs ?? 0,
+          durationMs: spec.durationMs ?? 0,
+          playbackRate: spec.playbackRate ?? 1,
+          volume: spec.volume ?? 1,
+          muted: spec.muted ?? false,
+          loop: spec.loop ?? false,
+          updatedAtMs: Date.now(),
+          trackId: spec.trackId,
+        };
+        state.set(next);
+        return next;
+      },
+      async setMetadata(patch) { calls.push({ method: 'setMetadata', arg: patch }); return state.getSnapshot(); },
+      async play(positionMs) {
+        calls.push({ method: 'play', arg: positionMs });
+        const next = { ...state.getSnapshot(), status: 'playing' as const, updatedAtMs: Date.now(), ...(positionMs !== undefined ? { positionMs } : {}) };
+        state.set(next);
+        return next;
+      },
+      async pause() {
+        calls.push({ method: 'pause' });
+        const next = { ...state.getSnapshot(), status: 'paused' as const, positionMs: 14_500, updatedAtMs: Date.now() };
+        state.set(next);
+        return next;
+      },
+      async seekTo(positionMs) { calls.push({ method: 'seekTo', arg: positionMs }); return state.getSnapshot(); },
+      async setVolume(opts) { calls.push({ method: 'setVolume', arg: opts }); return state.getSnapshot(); },
+      async setPlaybackRate(rate) { calls.push({ method: 'setPlaybackRate', arg: rate }); return state.getSnapshot(); },
+      async setLoop(loop) { calls.push({ method: 'setLoop', arg: loop }); return state.getSnapshot(); },
+      async getState() { return state.getSnapshot(); },
+      async stop() {
+        active = false;
+        calls.push({ method: 'stop' });
+        const next: MediaPlaybackSnapshot = { status: 'idle', positionMs: 0, durationMs: 0, playbackRate: 1, volume: 1, muted: false, loop: false, updatedAtMs: 0 };
+        state.set(next);
+        return next;
+      },
+      onAction(listener) {
+        actionListeners.add(listener);
+        return () => { actionListeners.delete(listener); };
+      },
+      onInterrupted(listener) {
+        interruptedListeners.add(listener);
+        return () => { interruptedListeners.delete(listener); };
+      },
+      async dispose() {
+        calls.push({ method: 'dispose' });
+        await session.stop();
+      },
+    };
+    const nativeMedia: PluginMediaPlaybackService = {
+      state,
+      isAvailable: () => true,
+      createSession: (opts) => {
+        calls.push({ method: 'createSession', arg: opts });
+        return session;
+      },
+    };
+
+    const test = fixture(context, yuzuStore.create(), nativeMedia);
+    await test.controller.connectAndJoin({ serverUrl: 'https://music.example.org', roomId: 'room' });
+
+    // Default autoListen=false: silent, no native stream/notification started yet, and HTMLAudio unused.
+    assert.equal(calls[0]?.method, 'createSession');
+    assert.equal(test.controller.state.getSnapshot().personalPaused, true);
+    assert.equal(calls.filter((c) => c.method !== 'createSession').length, 0);
+    assert.equal(test.audio.plays, 0);
+
+    // Resuming starts native playback with resolved URLs and controller actions.
+    test.controller.togglePersonalPause();
+    await turn();
+    assert.equal(test.controller.state.getSnapshot().personalPaused, false);
+    const setTrackCall = calls.find((c) => c.method === 'setTrack')?.arg as MediaPlaybackTrackSpec | undefined;
+    assert.equal(setTrackCall?.url, 'https://music.example.org/stream');
+    assert.equal(setTrackCall?.artworkUrl, 'https://music.example.org/cover.jpg');
+    assert.equal(setTrackCall?.playing, true);
+    assert.equal(setTrackCall?.canNext, true);
+    assert.equal(test.audio.plays, 0);
+
+    // Native lockscreen/notification actions update controller and room controls.
+    for (const fn of actionListeners) fn({ action: 'pause' });
+    await turn();
+    assert.equal(test.controller.state.getSnapshot().personalPaused, true);
+    assert.equal(test.controller.getDisplayPositionMs(), 14_500);
+
+    for (const fn of actionListeners) fn({ action: 'next' });
+    for (const fn of actionListeners) fn({ action: 'seek', positionMs: 32_000 });
+    await turn();
+    assert.equal(test.requests.filter((r) => r.type === 'playback.skip').length, 1);
+    assert.equal(test.requests.filter((r) => r.type === 'playback.seek').length, 1);
+
+    // Interruption by another plugin transitions local playback to paused without reclaiming audio.
+    test.controller.togglePersonalPause();
+    await turn();
+    assert.equal(test.controller.state.getSnapshot().personalPaused, false);
+    for (const fn of interruptedListeners) fn();
+    assert.equal(test.controller.state.getSnapshot().personalPaused, true);
+
+    test.controller.dispose();
+    assert.equal(calls.some((c) => c.method === 'dispose'), true);
+    assert.equal(actionListeners.size, 0);
+    assert.equal(interruptedListeners.size, 0);
   });
 });

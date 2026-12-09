@@ -1,9 +1,18 @@
 import { defineStore } from '@orahako/sdk';
-import { DEFAULT_SERVER_URL, normalizeHttpBase, roomCredentialKey } from './config.ts';
+import {
+  DEFAULT_SERVER_URL,
+  DEFAULT_SERVER_URLS,
+  MAX_CUSTOM_SERVERS,
+  isValidServerUrl,
+  normalizeHttpBase,
+  roomCredentialKey,
+  sanitizeCustomServers,
+} from './config.ts';
 import { sanitizeFormDraft, sanitizeFormDrafts } from './form-drafts.ts';
 
 export interface YuzuPluginSettingsState {
   serverUrl: string;
+  customServers: string[];
   nickname: string;
   sessionToken: string;
   adminPassword: string;
@@ -34,13 +43,14 @@ function clampWidth(value: unknown, range: { min: number; max: number; initial: 
 function initialSettings(): YuzuPluginSettingsState {
   return {
     serverUrl: DEFAULT_SERVER_URL,
+    customServers: [],
     nickname: 'Orahako',
     sessionToken: '',
     adminPassword: '',
     lastRoomId: '',
     formDrafts: {},
     roomPasswords: {},
-    autoListen: true,
+    autoListen: false,
     showMiniPlayer: true,
     volume: 0.85,
     muted: false,
@@ -58,9 +68,14 @@ export const yuzuStore = defineStore({
     version: 3,
     migrate(persisted): YuzuPluginSettingsState {
       const previous = persisted as Partial<YuzuPluginSettingsState>;
+      const serverUrl = typeof previous.serverUrl === 'string' && previous.serverUrl.trim()
+        ? normalizeHttpBase(previous.serverUrl)
+        : DEFAULT_SERVER_URL;
       return {
         ...initialSettings(),
         ...previous,
+        serverUrl,
+        customServers: sanitizeCustomServers(previous.customServers, serverUrl),
         formDrafts: sanitizeFormDrafts(previous.formDrafts ?? {}),
         searchProvider: typeof previous.searchProvider === 'string' ? previous.searchProvider.trim().slice(0, 64) : '',
         railWidth: clampWidth(previous.railWidth, RAIL_WIDTH),
@@ -71,12 +86,46 @@ export const yuzuStore = defineStore({
   actions: {
     setServerUrl(state, serverUrl: string) {
       const normalized = normalizeHttpBase(serverUrl);
-      state.set((prev) => prev.serverUrl === normalized ? prev : {
-        ...prev,
-        serverUrl: normalized,
-        sessionToken: '',
-        adminPassword: '',
-        lastRoomId: '',
+      const isCustom = !DEFAULT_SERVER_URLS.includes(normalized) && isValidServerUrl(normalized);
+      state.set((prev) => {
+        const nextCustom = isCustom
+          ? [normalized, ...(prev.customServers ?? []).filter((url) => url !== normalized && !DEFAULT_SERVER_URLS.includes(url))].slice(0, MAX_CUSTOM_SERVERS)
+          : prev.customServers ?? [];
+        const customChanged = nextCustom.length !== (prev.customServers ?? []).length
+          || nextCustom.some((url, index) => url !== prev.customServers?.[index]);
+        if (prev.serverUrl === normalized && !customChanged) return prev;
+        return {
+          ...prev,
+          customServers: nextCustom,
+          ...(prev.serverUrl === normalized
+            ? {}
+            : {
+                serverUrl: normalized,
+                sessionToken: '',
+                adminPassword: '',
+                lastRoomId: '',
+              }),
+        };
+      });
+    },
+    rememberCustomServer(state, serverUrl: string) {
+      if (!isValidServerUrl(serverUrl)) return;
+      const normalized = normalizeHttpBase(serverUrl);
+      if (DEFAULT_SERVER_URLS.includes(normalized)) return;
+      state.set((prev) => {
+        const current = prev.customServers ?? [];
+        if (current[0] === normalized) return prev;
+        const next = [normalized, ...current.filter((url) => url !== normalized && !DEFAULT_SERVER_URLS.includes(url))].slice(0, MAX_CUSTOM_SERVERS);
+        return { ...prev, customServers: next };
+      });
+    },
+    removeCustomServer(state, serverUrl: string) {
+      const normalized = normalizeHttpBase(serverUrl);
+      state.set((prev) => {
+        const current = prev.customServers ?? [];
+        const next = current.filter((url) => url !== normalized);
+        if (next.length === current.length) return prev;
+        return { ...prev, customServers: next };
       });
     },
     setNickname(state, nickname: string) {

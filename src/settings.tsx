@@ -1,12 +1,13 @@
 import type { DerivedComponentProps, ObservableSource, PluginAppearanceService } from '@orahako/sdk';
-import { Button, Input, ResponsiveSelect, SettingsSection, Switch } from '@orahako/ui-primitives';
+import { Button, Input, SettingsSection, Switch } from '@orahako/ui-primitives';
 import { toast } from 'sonner';
 import { useSyncExternalStore } from 'react';
 import { VolumeControl } from './volume-control';
 import { useConnectionDrafts } from './use-connection-drafts';
-import { DEFAULT_SERVER_URLS, normalizeHttpBase } from './config';
+import { normalizeHttpBase } from './config';
 import type { YuzuControllerActions, YuzuControllerState } from './controller';
 import type { YuzuDictionary } from './i18n';
+import { ServerUrlField } from './server-url-field';
 import type { yuzuStore } from './store';
 
 export interface YuzuSettingsInject {
@@ -50,11 +51,6 @@ export function YuzuSettingsCategory({
   const theme = useSyncExternalStore(appearance?.subscribe ?? subscribeWithoutAppearance,
     appearance?.getSnapshot ?? absentAppearanceSnapshot);
   const normalizedServerUrl = normalizeHttpBase(serverUrl);
-  const serverPreset = serverUrl.trim() && DEFAULT_SERVER_URLS.includes(normalizedServerUrl) ? normalizedServerUrl : 'custom';
-  const serverItems = [
-    ...DEFAULT_SERVER_URLS.map((url) => ({ value: url, label: new URL(url).host })),
-    { value: 'custom', label: t('customServer') },
-  ];
 
   const handleSave = async () => {
     try {
@@ -76,28 +72,16 @@ export function YuzuSettingsCategory({
     <div className="flex min-w-0 flex-col gap-4">
       <SettingsSection title={t('settingsTitle')}>
         <fieldset disabled={!hydrated} className="flex min-w-0 flex-col gap-3 p-4">
-          <div className="flex flex-col gap-1.5">
-            <label htmlFor="yuzu-settings-server" className="text-xs font-medium text-foreground">{t('serverUrl')}</label>
-            <ResponsiveSelect
-              id="yuzu-settings-server-preset"
-              value={serverPreset}
-              onValueChange={(value) => setServerUrl(value === 'custom' ? '' : value)}
-              items={serverItems}
-              title={t('serverUrl')}
-              ariaLabel={t('serverUrl')}
-              nested
-              className="min-w-0"
-            />
-            <Input
-              id="yuzu-settings-server"
-              type="url"
-              value={serverUrl}
-              onChange={(e) => setServerUrl(e.target.value)}
-              autoCapitalize="none"
-              spellCheck={false}
-              className="min-w-0"
-            />
-          </div>
+          <ServerUrlField
+            t={t}
+            serverUrl={serverUrl}
+            customServers={settings.customServers}
+            onChange={setServerUrl}
+            onRemoveCustomServer={storeActions.removeCustomServer}
+            inputId="yuzu-settings-server"
+            nestedSelect
+            inputClassName="min-w-0"
+          />
 
           <div className="flex flex-col gap-1.5">
             <label htmlFor="yuzu-settings-nickname" className="text-xs font-medium text-foreground">{t('nickname')}</label>
