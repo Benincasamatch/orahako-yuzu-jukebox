@@ -22,7 +22,7 @@ import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { SimilarTracksModal, type SimilarTarget } from '../components/similar-modal';
 import { TrackRow } from '../components/track-row';
-import { resolveHttpUrl } from '../config';
+import { resolveHttpUrl, resolveTrackCoverUrl } from '../config';
 import type {
   ArtistProfile,
   PlaylistInfo,
@@ -206,7 +206,6 @@ export function SearchView(props: ViewProps) {
     return true;
   });
   const drilled = Boolean(entityDetail || artistDetail);
-  const anyTrackCover = visibleTracks.some((track) => Boolean(track.cover_url));
   const refs = visibleTracks.map((track) => track.track_ref);
 
   useEffect(() => {
@@ -323,8 +322,7 @@ export function SearchView(props: ViewProps) {
     <TrackRow
       key={`${track.track_ref}:${index}`}
       index={index + 1}
-      cover={track.cover_url ? resolveHttpUrl(state.serverUrl, track.cover_url) : undefined}
-      hideEmptyCover={!anyTrackCover}
+      cover={resolveTrackCoverUrl(state.serverUrl, track.track_ref)}
       title={track.title}
       artist={track.artist}
       durationMs={track.duration_ms}

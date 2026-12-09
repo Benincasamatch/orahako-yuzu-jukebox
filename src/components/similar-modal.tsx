@@ -13,7 +13,7 @@ import {
 import { Sparkles } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
-import { resolveHttpUrl } from '../config';
+import { resolveTrackCoverUrl } from '../config';
 import type { SearchTrackItem } from '../protocol/types';
 import type { ViewProps } from '../views/props';
 import { TrackRow } from './track-row';
@@ -57,8 +57,6 @@ export function SimilarTracksModal({ t, state, ctrl, target, onClose, onEnqueue 
     return () => { cancelled = true; };
   }, [ctrl, target?.provider, target?.trackId]);
 
-  const anyCover = tracks.some((item) => Boolean(item.cover_url));
-
   return (
     <ResponsiveModal open={target !== null} onOpenChange={(open) => { if (!open) onClose(); }}>
       <ResponsiveModalContent className="flex max-h-[82dvh] min-w-0 flex-col overflow-hidden sm:max-w-lg" closeLabel={t('shellClose')}>
@@ -86,8 +84,7 @@ export function SimilarTracksModal({ t, state, ctrl, target, onClose, onEnqueue 
                 <TrackRow
                   key={`${track.track_ref}:${index}`}
                   index={index + 1}
-                  cover={track.cover_url ? resolveHttpUrl(state.serverUrl, track.cover_url) : undefined}
-                  hideEmptyCover={!anyCover}
+                  cover={resolveTrackCoverUrl(state.serverUrl, track.track_ref)}
                   title={track.title}
                   artist={track.artist}
                   durationMs={track.duration_ms}

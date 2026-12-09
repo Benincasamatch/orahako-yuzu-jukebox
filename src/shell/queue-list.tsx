@@ -9,7 +9,7 @@ import {
   type PointerEventHandler,
   type RefObject,
 } from 'react';
-import { formatDurationMs, resolveHttpUrl } from '../config';
+import { formatDurationMs, resolveTrackCoverUrl } from '../config';
 import type { QueueEntry } from '../protocol/types';
 import type { ViewProps } from '../views/props';
 import { moveTargetIndex, reorderSlot, REORDER_EDGE_PX, REORDER_EDGE_STEP, REORDER_SETTLE_MS } from './queue-reorder';
@@ -98,7 +98,7 @@ export function QueueList({ t, state, ctrl, onChooseRoom, scrollRef }: QueueList
 
       <div ref={scroller} data-vaul-no-drag="" className="yuzu-thin-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain touch-pan-y">
         {current && (() => {
-          const coverSrc = current.cover_url ? resolveHttpUrl(state.serverUrl, current.cover_url) : '';
+          const coverSrc = resolveTrackCoverUrl(state.serverUrl, current.track_ref);
           return (
             <div className="flex items-center gap-2.5 border-b border-border/60 px-3 py-2.5" data-yuzu-now-row="">
               <span className="w-5 shrink-0 text-center text-[11px] text-primary" aria-hidden>▶</span>
@@ -298,7 +298,7 @@ function QueueRows({ t, queue, serverUrl, identityId, canControl, scrollRef, onM
           boxShadow: dragging ? '0 5px 16px color-mix(in srgb, var(--foreground) 10%, transparent)' : undefined,
         } : undefined;
         const mine = entry.requested_by === identityId;
-        const coverSrc = entry.cover_url ? resolveHttpUrl(serverUrl, entry.cover_url) : '';
+        const coverSrc = resolveTrackCoverUrl(serverUrl, entry.track_ref);
         return (
           <div
             key={entry.entry_id}

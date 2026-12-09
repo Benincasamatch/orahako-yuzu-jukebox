@@ -10,7 +10,7 @@ import {
   type PointerEventHandler,
   type RefObject,
 } from 'react';
-import { formatDurationMs, resolveHttpUrl } from './config';
+import { formatDurationMs, resolveTrackCoverUrl } from './config';
 import type { YuzuControllerActions, YuzuControllerState } from './controller';
 import type { YuzuDictionary } from './i18n';
 import type { QueueEntry } from './protocol/types';
@@ -389,7 +389,7 @@ function QueueList({
             <QueueRow
               t={t}
               entry={entry}
-              coverSrc={entry.cover_url ? resolveHttpUrl(serverUrl, entry.cover_url) : ''}
+              coverSrc={resolveTrackCoverUrl(serverUrl, entry.track_ref)}
               index={index + 1}
               mine={entry.requested_by === identityId}
               canRemove={canControl || entry.requested_by === identityId}

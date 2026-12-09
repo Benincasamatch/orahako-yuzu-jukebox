@@ -47,7 +47,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
-import { formatDurationMs, resolveHttpUrl } from '../config';
+import { formatDurationMs, resolveHttpUrl, resolveTrackCoverUrl } from '../config';
 import { TrackRow } from '../components/track-row';
 import type { AccountPlaylist, PlaylistDetail, PlaylistInfo, SearchTrackItem } from '../protocol/types';
 import { EnqueueFab } from './enqueue-fab';
@@ -429,6 +429,7 @@ export function LibraryView(props: ViewProps) {
                 <TrackRow
                   key={`${item.ord}:${item.track_ref}`}
                   index={item.ord}
+                  cover={resolveTrackCoverUrl(state.serverUrl, item.track_ref)}
                   title={item.title}
                   artist={item.artist}
                   durationMs={item.duration_ms}

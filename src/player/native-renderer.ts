@@ -9,6 +9,8 @@ import {
 import type { LyricLine } from './lyrics.ts';
 
 const LEAD_START_TOLERANCE_MS = 150;
+const SHORT_LEAD_IMMEDIATE_MS = 1_500;
+const EMPTY_TRACK_STOP_DELAY_MS = 5_000;
 const SEEK_ALIGN_TOLERANCE_MS = 150;
 const DRIFT_SAMPLE_INTERVAL_MS = 5_000;
 const SEEK_SETTLE_MS = 1_000;
@@ -78,6 +80,7 @@ export class NativeAudioRenderer {
   private loadedStreamUrl: string | null = null;
   private loadedCanControl = false;
   private startTimer: ReturnType<typeof setTimeout> | null = null;
+  private emptyStopTimer: ReturnType<typeof setTimeout> | null = null;
   private personalPaused = false;
   private disposed = false;
   private lastDriftPollAt = 0;
@@ -208,16 +211,24 @@ export class NativeAudioRenderer {
 
     if (current === null || streamUrl === null) {
       if (this.loadedTrackRef !== null) {
-        this.loadedTrackRef = null;
-        this.loadedStreamUrl = null;
-        this.reportedErrorTrackRef = null;
-        this.lyricsTrackRef = null;
-        this.lyricLines = null;
-        this.pendingPlayingAlignRef = null;
-        void this.session.stop().catch(() => {});
+        if (this.personalPaused) {
+          this.stopLoadedTrack();
+        } else if (this.emptyStopTimer === null) {
+          // Defer stopping the native foreground session briefly across transient
+          // empty-track gaps so Android 12+ doesn't reject background FGS restart
+          // when the next track arrives moments later.
+          this.emptyStopTimer = setTimeout(() => {
+            this.emptyStopTimer = null;
+            if (!this.disposed && (this.playback?.current === null || !this.playback?.current?.stream_url)) {
+              this.stopLoadedTrack();
+            }
+          }, EMPTY_TRACK_STOP_DELAY_MS);
+        }
       }
       return;
     }
+
+    this.cancelEmptyStopTimer();
 
     // Keep idle (no native notification or stream load) while entered paused before ever loading a track.
     if (this.personalPaused && this.loadedTrackRef === null) {
@@ -233,13 +244,26 @@ export class NativeAudioRenderer {
     const shouldBeMs = this.targetPositionMs(playback);
 
     if (shouldBeMs < 0) {
+      const shouldPlay = playback.playing && !this.personalPaused;
+      if (shouldPlay && -shouldBeMs <= SHORT_LEAD_IMMEDIATE_MS) {
+        if (mediaChanged) {
+          this.loadTrack(playback, streamUrl, 0, true);
+        } else {
+          const snap = this.session.state.getSnapshot();
+          if (snap.status !== 'playing' && snap.status !== 'buffering') {
+            void this.session.play(0).catch(() => {});
+          }
+        }
+        return;
+      }
+
       if (mediaChanged) {
         this.loadTrack(playback, streamUrl, 0, false);
       } else {
         void this.session.pause().catch(() => {});
       }
 
-      if (playback.playing && !this.personalPaused) {
+      if (shouldPlay) {
         const expectedTrackRef = current.track_ref;
         this.startTimer = setTimeout(
           () => this.startLeadPlayback(expectedTrackRef),
@@ -345,6 +369,7 @@ export class NativeAudioRenderer {
   handleInterrupted(): void {
     this.personalPaused = true;
     this.cancelStartTimer();
+    this.cancelEmptyStopTimer();
     this.loadedTrackRef = null;
     this.loadedStreamUrl = null;
     this.reportedErrorTrackRef = null;
@@ -357,6 +382,7 @@ export class NativeAudioRenderer {
     if (this.disposed) return;
     this.disposed = true;
     this.cancelStartTimer();
+    this.cancelEmptyStopTimer();
     this.unsubscribeState();
     this.corrector.reset();
     if (this.loadedTrackRef !== null) {
@@ -431,9 +457,27 @@ export class NativeAudioRenderer {
     void this.session.play(startAt).catch(() => {});
   }
 
+  private stopLoadedTrack(): void {
+    this.cancelEmptyStopTimer();
+    if (this.loadedTrackRef === null) return;
+    this.loadedTrackRef = null;
+    this.loadedStreamUrl = null;
+    this.reportedErrorTrackRef = null;
+    this.lyricsTrackRef = null;
+    this.lyricLines = null;
+    this.pendingPlayingAlignRef = null;
+    void this.session.stop().catch(() => {});
+  }
+
   private cancelStartTimer(): void {
     if (this.startTimer === null) return;
     clearTimeout(this.startTimer);
     this.startTimer = null;
+  }
+
+  private cancelEmptyStopTimer(): void {
+    if (this.emptyStopTimer === null) return;
+    clearTimeout(this.emptyStopTimer);
+    this.emptyStopTimer = null;
   }
 }

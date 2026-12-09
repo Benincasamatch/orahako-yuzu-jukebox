@@ -74,6 +74,11 @@ export function resolveHttpUrl(httpBase: string, pathOrUrl: string): string {
   return `${base}/${pathOrUrl.replace(/^\/+/, '')}`;
 }
 
+/** Resolve canonical track artwork endpoint (`/api/v1/cover/:track_ref`). */
+export function resolveTrackCoverUrl(httpBase: string, trackRef: string): string {
+  return resolveHttpUrl(httpBase, `/api/v1/cover/${encodeURIComponent(trackRef)}`);
+}
+
 export function extractHostname(httpBase: string): string {
   try {
     return new URL(normalizeHttpBase(httpBase)).hostname.toLowerCase();

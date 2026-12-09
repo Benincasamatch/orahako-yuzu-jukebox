@@ -60,7 +60,10 @@ function fixture() {
     async setPlaybackRate() { return state.getSnapshot(); },
     async setLoop() { return state.getSnapshot(); },
     async getState() { return state.getSnapshot(); },
-    async stop() { return state.getSnapshot(); },
+    async stop() {
+      calls.push({ method: 'stop' });
+      return state.getSnapshot();
+    },
     onAction() { return () => {}; },
     onInterrupted() { return () => {}; },
     async dispose() {},
@@ -143,6 +146,39 @@ describe('NativeAudioRenderer synchronization', () => {
       test.setServerNow(3050);
       context.mock.timers.tick(2000);
       assert.deepEqual(test.calls.filter((call) => call.method === 'play').map((call) => call.value), [0]);
+    } finally { test.renderer.dispose(); }
+  });
+
+  it('loads short lead-in tracks directly with playing=true to avoid dropping native keep-alive', () => {
+    const test = fixture();
+    try {
+      test.renderer.render(playback(1500));
+      const track = test.calls.find((call) => call.method === 'setTrack')?.value as MediaPlaybackTrackSpec;
+      assert.equal(track.playing, true);
+      assert.equal(track.positionMs, 0);
+    } finally { test.renderer.dispose(); }
+  });
+
+  it('defers stopping native session across transient empty-track gaps', (context) => {
+    context.mock.timers.enable({ apis: ['setTimeout'] });
+    const test = fixture();
+    try {
+      test.renderer.render(playback(1000));
+      test.calls.length = 0;
+      test.renderer.render({ current: null, position_ms: 0, updated_at: 2000, playing: false, rate: 1 });
+      assert.equal(test.calls.some((call) => call.method === 'stop'), false);
+
+      test.setServerNow(2500);
+      test.renderer.render({
+        ...playback(2500),
+        current: { ...playback(2500).current!, entry_id: 'entry-2', track_ref: 'p:two', stream_url: '/stream2' },
+      });
+      context.mock.timers.tick(6000);
+      assert.equal(test.calls.some((call) => call.method === 'stop'), false);
+
+      test.renderer.render({ current: null, position_ms: 0, updated_at: 9000, playing: false, rate: 1 });
+      context.mock.timers.tick(5000);
+      assert.equal(test.calls.filter((call) => call.method === 'stop').length, 1);
     } finally { test.renderer.dispose(); }
   });
 });

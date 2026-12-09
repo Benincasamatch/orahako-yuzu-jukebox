@@ -1,6 +1,6 @@
 import { Button } from '@orahako/ui-primitives';
 import { Disc3, Heart, Plus } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { formatDurationMs } from '../config';
 
 export interface TrackRowProps {
@@ -50,6 +50,9 @@ export function TrackRow({
   labels,
 }: TrackRowProps) {
   const [imgFailed, setImgFailed] = useState(false);
+  useEffect(() => {
+    setImgFailed(false);
+  }, [cover]);
   const showImage = Boolean(cover && !imgFailed);
   const meta = [artist, durationMs ? formatDurationMs(durationMs) : '', requester ? `· ${requester}` : '']
     .filter(Boolean)

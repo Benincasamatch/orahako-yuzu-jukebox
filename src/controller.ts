@@ -1535,7 +1535,16 @@ export class YuzuController {
     const roomId = this.joinedRoomId;
     if (!client || !roomId || this.disposed || this.playbackRecoveryTask) return;
 
-    const retryDelaysMs = [600, 1_800];
+    const retryDelaysMs = [600, 1_500, 3_000, 5_000];
+    const scheduleRetry = (): void => {
+      const delay = retryDelaysMs[attempt];
+      if (delay !== undefined && this.playbackRecoveryTimer === null) {
+        this.playbackRecoveryTimer = setTimeout(() => {
+          this.playbackRecoveryTimer = null;
+          this.recoverPlaybackAfterEnd(attempt + 1);
+        }, delay);
+      }
+    };
     const token = this.store.source.getSnapshot().sessionToken || undefined;
     const task = this.api.getRoomPlayback(roomId, token)
       .then((playback) => {
@@ -1551,18 +1560,16 @@ export class YuzuController {
           current.rate === playback.rate,
         );
         if (unchanged) {
-          const delay = retryDelaysMs[attempt];
-          if (delay !== undefined && this.playbackRecoveryTimer === null) {
-            this.playbackRecoveryTimer = setTimeout(() => {
-              this.playbackRecoveryTimer = null;
-              this.recoverPlaybackAfterEnd(attempt + 1);
-            }, delay);
-          }
+          scheduleRetry();
           return;
         }
         this.handlePlaybackChanged(playback);
       })
-      .catch(() => {})
+      .catch(() => {
+        if (client === this.client && roomId === this.joinedRoomId && !this.disposed) {
+          scheduleRetry();
+        }
+      })
       .finally(() => {
         if (this.playbackRecoveryTask === task) this.playbackRecoveryTask = null;
       });
