@@ -79,6 +79,16 @@ export function resolveTrackCoverUrl(httpBase: string, trackRef: string): string
   return resolveHttpUrl(httpBase, `/api/v1/cover/${encodeURIComponent(trackRef)}`);
 }
 
+/** Resolve track artwork URL, preferring explicit `cover_url` and falling back to `/api/v1/cover/:track_ref`. */
+export function resolveCurrentCoverUrl(
+  httpBase: string,
+  track: { cover_url?: string; track_ref?: string } | null | undefined,
+): string {
+  if (!track) return '';
+  if (track.cover_url) return resolveHttpUrl(httpBase, track.cover_url);
+  return track.track_ref ? resolveTrackCoverUrl(httpBase, track.track_ref) : '';
+}
+
 export function extractHostname(httpBase: string): string {
   try {
     return new URL(normalizeHttpBase(httpBase)).hostname.toLowerCase();

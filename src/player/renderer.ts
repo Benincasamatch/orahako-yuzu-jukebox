@@ -65,8 +65,11 @@ export class AudioRenderer {
     this.playbackOffsetMs = offsetMs;
   }
 
-  render(playback: Playback): void {
+  render(playback: Playback, forceSync = false): void {
     this.cancelStartTimer();
+    if (forceSync) {
+      this.corrector.resetBaseline();
+    }
 
     const current = playback.current;
     const streamUrl = current?.stream_url
@@ -108,7 +111,7 @@ export class AudioRenderer {
       return;
     }
 
-    let needsInitialSeek = false;
+    let needsInitialSeek = forceSync;
     for (const intent of initialIntents) {
       if (intent.type === 'seek') {
         needsInitialSeek = true;
@@ -177,6 +180,9 @@ export class AudioRenderer {
     }
 
     if (streamUrl !== null && playback.playing && !this.personalPaused) {
+      if (!mediaChanged && forceSync && this.pendingReadyHandler === null) {
+        this.audio.currentTime = Math.max(0, shouldBeMs / 1_000);
+      }
       if (mediaChanged || this.audio.paused) {
         void this.audio.play().catch(() => {
           if (!this.disposed && !this.personalPaused) this.onAutoplayBlocked?.();
@@ -186,7 +192,9 @@ export class AudioRenderer {
       this.audio.pause();
     }
 
-    this.tick();
+    if (!forceSync) {
+      this.tick();
+    }
   }
 
   tick(): void {

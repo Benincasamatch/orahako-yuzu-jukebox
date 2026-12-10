@@ -1,7 +1,8 @@
 import type { DerivedComponentProps, ObservableSource } from '@orahako/sdk';
 import { Button, Card, CardContent } from '@orahako/ui-primitives';
 import { ChevronRight, Disc3, Headphones, Pause, Play, Radio, Volume2 } from 'lucide-react';
-import { resolveHttpUrl } from './config';
+import { CoverImage } from './components/cover-image';
+import { resolveCurrentCoverUrl } from './config';
 import type { YuzuControllerState } from './controller';
 import type { YuzuDictionary } from './i18n';
 
@@ -35,9 +36,7 @@ export function YuzuOverviewWidget({
 }: YuzuWidgetProps) {
   const state = useControllerState();
   const current = state.playback?.current ?? null;
-  const coverSrc = current?.cover_url
-    ? resolveHttpUrl(state.serverUrl, current.cover_url)
-    : '';
+  const coverSrc = resolveCurrentCoverUrl(state.serverUrl, current);
   const online = state.connStatus === 'online';
   const isPlaying = Boolean(current && state.playback?.playing && !state.personalPaused);
   const currentRoom = state.rooms.find((room) => room.id === state.currentRoomId);
@@ -67,17 +66,17 @@ export function YuzuOverviewWidget({
       <CardContent className="relative flex items-center gap-3.5 p-3.5">
         {/* Album artwork / icon container */}
         <div className="relative h-14 w-14 shrink-0 overflow-hidden rounded-xl bg-muted shadow-xs ring-1 ring-border/40">
-          {coverSrc ? (
-            <img
-              src={coverSrc}
-              alt={current?.title ?? ''}
-              className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
-            />
-          ) : (
-            <div className="flex h-full w-full items-center justify-center bg-primary/10 text-primary/85 dark:bg-primary/14">
-              {state.currentRoomId ? <Disc3 className="h-6 w-6" /> : <Headphones className="h-6 w-6" />}
-            </div>
-          )}
+          <CoverImage
+            src={coverSrc}
+            alt={current?.title ?? ''}
+            loading="eager"
+            className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
+            fallback={(
+              <div className="flex h-full w-full items-center justify-center bg-primary/10 text-primary/85 dark:bg-primary/14">
+                {state.currentRoomId ? <Disc3 className="h-6 w-6" /> : <Headphones className="h-6 w-6" />}
+              </div>
+            )}
+          />
           {state.currentRoomId && (
             <span
               aria-hidden

@@ -9,7 +9,7 @@ import {
 import type { LyricLine } from './lyrics.ts';
 
 const LEAD_START_TOLERANCE_MS = 150;
-const SHORT_LEAD_IMMEDIATE_MS = 1_500;
+const SHORT_LEAD_IMMEDIATE_MS = 500;
 const EMPTY_TRACK_STOP_DELAY_MS = 5_000;
 const SEEK_ALIGN_TOLERANCE_MS = 150;
 const DRIFT_SAMPLE_INTERVAL_MS = 5_000;
@@ -131,15 +131,7 @@ export class NativeAudioRenderer {
       }
       if (snap.status === 'playing' && activeRef && this.pendingPlayingAlignRef === activeRef) {
         this.pendingPlayingAlignRef = null;
-        const playback = this.playback;
-        if (playback?.playing && !this.personalPaused) {
-          const shouldBeMs = this.targetPositionMs(playback);
-          const actualMs = estimatePlaybackPosition(snap);
-          if (shouldBeMs >= 0 && Math.abs(actualMs - shouldBeMs) > SEEK_ALIGN_TOLERANCE_MS) {
-            this.lastSeekAt = Date.now();
-            void this.session.seekTo(Math.max(0, shouldBeMs)).catch(() => {});
-          }
-        }
+        this.alignPlayingPosition(activeRef, snap);
       }
     });
   }
@@ -197,6 +189,9 @@ export class NativeAudioRenderer {
   render(playback: Playback, forceSync = false): void {
     if (this.disposed) return;
     this.cancelStartTimer();
+    if (forceSync) {
+      this.corrector.resetBaseline();
+    }
 
     const current = playback.current;
     const streamUrl = current?.stream_url
@@ -395,6 +390,34 @@ export class NativeAudioRenderer {
     this.lyricLines = null;
     this.pendingPlayingAlignRef = null;
     this.lastNativeStatus = null;
+  }
+
+  private alignPlayingPosition(expectedTrackRef: string, snap = this.session.state.getSnapshot()): void {
+    const playback = this.playback;
+    if (
+      this.disposed ||
+      this.personalPaused ||
+      !playback?.playing ||
+      playback.current?.track_ref !== expectedTrackRef ||
+      snap.status !== 'playing'
+    ) {
+      return;
+    }
+    const shouldBeMs = this.targetPositionMs(playback);
+    if (shouldBeMs < 0) {
+      this.cancelStartTimer();
+      this.startTimer = setTimeout(() => {
+        this.startTimer = null;
+        this.alignPlayingPosition(expectedTrackRef);
+      }, -shouldBeMs);
+      return;
+    }
+    const actualMs = estimatePlaybackPosition(snap);
+    if (Math.abs(actualMs - shouldBeMs) > SEEK_ALIGN_TOLERANCE_MS) {
+      this.corrector.resetBaseline();
+      this.lastSeekAt = Date.now();
+      void this.session.seekTo(Math.max(0, shouldBeMs)).catch(() => {});
+    }
   }
 
   private targetPositionMs(playback: Playback): number {

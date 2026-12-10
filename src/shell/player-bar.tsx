@@ -1,6 +1,5 @@
 import { Button } from '@orahako/ui-primitives';
 import {
-  Disc3,
   ExternalLink,
   Headphones,
   Heart,
@@ -16,8 +15,9 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { toast } from 'sonner';
+import { CoverImage } from '../components/cover-image';
 import { SimilarTracksModal, type SimilarTarget } from '../components/similar-modal';
-import { formatDurationMs, resolveHttpUrl } from '../config';
+import { formatDurationMs, resolveCurrentCoverUrl } from '../config';
 import type { CurrentTrack } from '../protocol/types';
 import { YuzuQueueDrawer } from '../queue-drawer';
 import { Slider } from '../slider';
@@ -124,7 +124,7 @@ function usePlayerBarRootAttribute() {
  */
 export function PlayerBar({ t, state, ctrl, volume, muted, panel, onToggleQueue, onToggleRooms, onOpenFullscreen, onChooseRoom }: PlayerBarProps) {
   const current = state.playback?.current ?? null;
-  const coverSrc = current?.cover_url ? resolveHttpUrl(state.serverUrl, current.cover_url) : '';
+  const coverSrc = resolveCurrentCoverUrl(state.serverUrl, current);
   const control = Boolean(state.capabilities.controller);
   const { canLike, liked, busy: likeBusy, like } = useTrackLikes(t, state, ctrl);
   const [similarTarget, setSimilarTarget] = useState<SimilarTarget | null>(null);
@@ -157,9 +157,13 @@ export function PlayerBar({ t, state, ctrl, volume, muted, panel, onToggleQueue,
             <div className="flex min-w-0 flex-1 items-center gap-2">
               <button type="button" onClick={onOpenFullscreen} className="group flex min-w-0 cursor-pointer items-center gap-2.5 text-left" aria-label={t('shellFullscreen')} title={t('shellFullscreen')}>
                 <span className="h-11 w-11 shrink-0 overflow-hidden rounded-lg bg-muted">
-                  {coverSrc
-                    ? <img src={coverSrc} alt={current?.title ?? ''} className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-105" />
-                    : <span className="flex h-full w-full items-center justify-center text-muted-foreground"><Disc3 className="h-5 w-5" /></span>}
+                  <CoverImage
+                    src={coverSrc}
+                    alt={current?.title ?? ''}
+                    loading="eager"
+                    className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-105"
+                    iconClassName="h-5 w-5"
+                  />
                 </span>
                 <span className="min-w-0">
                   <span className="block truncate text-[13px] font-semibold text-foreground">{current?.title ?? t('idle')}</span>
@@ -311,7 +315,7 @@ export function CompactPlayerBar({
   positionMs,
 }: CompactPlayerBarProps) {
   const current = state.playback?.current ?? null;
-  const coverSrc = current?.cover_url ? resolveHttpUrl(state.serverUrl, current.cover_url) : '';
+  const coverSrc = resolveCurrentCoverUrl(state.serverUrl, current);
   const { positionMs: localPositionMs } = useDisplayPosition(state, ctrl, current?.entry_id);
   const activePos = positionMs ?? localPositionMs;
   const durationMs = current?.duration_ms ?? 0;
@@ -348,9 +352,13 @@ export function CompactPlayerBar({
             title={t('fullscreenPlayer')}
           >
             <span className="h-10 w-10 shrink-0 overflow-hidden rounded-lg bg-muted shadow-xs">
-              {coverSrc
-                ? <img src={coverSrc} alt={current?.title ?? ''} className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-105" />
-                : <span className="flex h-full w-full items-center justify-center text-muted-foreground"><Disc3 className="h-5 w-5" /></span>}
+              <CoverImage
+                src={coverSrc}
+                alt={current?.title ?? ''}
+                loading="eager"
+                className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-105"
+                iconClassName="h-5 w-5"
+              />
             </span>
             <span className="min-w-0 flex-1">
               <span className="block truncate text-[13px] font-semibold leading-snug text-foreground">
@@ -466,13 +474,13 @@ function YuzuDesktopPlayerBar({
               title={t('fullscreenPlayer')}
             >
               <span className="h-11 w-11 shrink-0 overflow-hidden rounded-lg bg-muted">
-                {coverSrc ? (
-                  <img src={coverSrc} alt={current.title} className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-105" />
-                ) : (
-                  <span className="flex h-full w-full items-center justify-center text-muted-foreground">
-                    <Disc3 className="h-5 w-5" />
-                  </span>
-                )}
+                <CoverImage
+                  src={coverSrc}
+                  alt={current.title}
+                  loading="eager"
+                  className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-105"
+                  iconClassName="h-5 w-5"
+                />
               </span>
               <span className="min-w-0">
                 <span className="block truncate text-sm font-semibold text-foreground">{current.title}</span>

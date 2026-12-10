@@ -1,5 +1,5 @@
 import { Button } from '@orahako/ui-primitives';
-import { Disc3, GripVertical, ListMusic, Radio, Trash2 } from 'lucide-react';
+import { GripVertical, ListMusic, Radio, Trash2 } from 'lucide-react';
 import {
   useCallback,
   useEffect,
@@ -9,7 +9,8 @@ import {
   type PointerEventHandler,
   type RefObject,
 } from 'react';
-import { formatDurationMs, resolveTrackCoverUrl } from '../config';
+import { CoverImage } from '../components/cover-image';
+import { formatDurationMs, resolveCurrentCoverUrl } from '../config';
 import type { QueueEntry } from '../protocol/types';
 import type { ViewProps } from '../views/props';
 import { moveTargetIndex, reorderSlot, REORDER_EDGE_PX, REORDER_EDGE_STEP, REORDER_SETTLE_MS } from './queue-reorder';
@@ -98,14 +99,12 @@ export function QueueList({ t, state, ctrl, onChooseRoom, scrollRef }: QueueList
 
       <div ref={scroller} data-vaul-no-drag="" className="yuzu-thin-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain touch-pan-y">
         {current && (() => {
-          const coverSrc = resolveTrackCoverUrl(state.serverUrl, current.track_ref);
+          const coverSrc = resolveCurrentCoverUrl(state.serverUrl, current);
           return (
             <div className="flex items-center gap-2.5 border-b border-border/60 px-3 py-2.5" data-yuzu-now-row="">
               <span className="w-5 shrink-0 text-center text-[11px] text-primary" aria-hidden>▶</span>
               <span className="h-9 w-9 shrink-0 overflow-hidden rounded-md bg-muted">
-                {coverSrc
-                  ? <img src={coverSrc} alt="" className="h-full w-full object-cover" loading="lazy" />
-                  : <span className="flex h-full w-full items-center justify-center text-muted-foreground"><Disc3 className="h-4 w-4" /></span>}
+                <CoverImage src={coverSrc} />
               </span>
               <div className="min-w-0 flex-1">
                 <p className="truncate text-[13px] font-semibold text-primary">{current.title}</p>
@@ -298,7 +297,7 @@ function QueueRows({ t, queue, serverUrl, identityId, canControl, scrollRef, onM
           boxShadow: dragging ? '0 5px 16px color-mix(in srgb, var(--foreground) 10%, transparent)' : undefined,
         } : undefined;
         const mine = entry.requested_by === identityId;
-        const coverSrc = resolveTrackCoverUrl(serverUrl, entry.track_ref);
+        const coverSrc = resolveCurrentCoverUrl(serverUrl, entry);
         return (
           <div
             key={entry.entry_id}
@@ -310,9 +309,7 @@ function QueueRows({ t, queue, serverUrl, identityId, canControl, scrollRef, onM
             <div className={`group grid grid-cols-[1.25rem_2.25rem_minmax(0,1fr)_auto] items-center gap-2.5 border-b border-border/60 px-3 py-2 last:border-b-0 hover:bg-muted/40 ${mine ? 'shadow-[inset_2px_0_0_var(--primary)]' : ''}`}>
               <span className="font-mono text-[11px] tabular-nums text-muted-foreground">{String(index + 1).padStart(2, '0')}</span>
               <span className="h-9 w-9 shrink-0 overflow-hidden rounded-md bg-muted">
-                {coverSrc
-                  ? <img src={coverSrc} alt="" className="h-full w-full object-cover" loading="lazy" />
-                  : <span className="flex h-full w-full items-center justify-center text-muted-foreground"><Disc3 className="h-4 w-4" /></span>}
+                <CoverImage src={coverSrc} />
               </span>
               <div className="min-w-0">
                 <p className="truncate text-[13px] font-medium text-foreground">{entry.title}</p>

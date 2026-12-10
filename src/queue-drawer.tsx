@@ -1,6 +1,6 @@
 import type { Translator } from '@orahako/sdk';
 import { Button } from '@orahako/ui-primitives';
-import { Disc3, GripVertical, ListMusic, Trash2, X } from 'lucide-react';
+import { GripVertical, ListMusic, Trash2, X } from 'lucide-react';
 import {
   useCallback,
   useEffect,
@@ -10,7 +10,8 @@ import {
   type PointerEventHandler,
   type RefObject,
 } from 'react';
-import { formatDurationMs, resolveTrackCoverUrl } from './config';
+import { CoverImage } from './components/cover-image';
+import { formatDurationMs, resolveCurrentCoverUrl } from './config';
 import type { YuzuControllerActions, YuzuControllerState } from './controller';
 import type { YuzuDictionary } from './i18n';
 import type { QueueEntry } from './protocol/types';
@@ -389,7 +390,7 @@ function QueueList({
             <QueueRow
               t={t}
               entry={entry}
-              coverSrc={resolveTrackCoverUrl(serverUrl, entry.track_ref)}
+              coverSrc={resolveCurrentCoverUrl(serverUrl, entry)}
               index={index + 1}
               mine={entry.requested_by === identityId}
               canRemove={canControl || entry.requested_by === identityId}
@@ -433,13 +434,7 @@ function QueueRow({
         {String(index).padStart(2, '0')}
       </span>
       <span className="h-9 w-9 shrink-0 overflow-hidden rounded-md bg-muted">
-        {coverSrc ? (
-          <img src={coverSrc} alt="" className="h-full w-full object-cover" loading="lazy" />
-        ) : (
-          <span className="flex h-full w-full items-center justify-center text-muted-foreground">
-            <Disc3 className="h-4 w-4" />
-          </span>
-        )}
+        <CoverImage src={coverSrc} />
       </span>
       <div className="min-w-0">
         <p className="truncate text-[13px] font-medium text-foreground">{entry.title}</p>

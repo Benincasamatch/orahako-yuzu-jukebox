@@ -159,6 +159,22 @@ describe('NativeAudioRenderer synchronization', () => {
     } finally { test.renderer.dispose(); }
   });
 
+  it('re-aligns at zero crossing when a short lead-in track starts playing early', (context) => {
+    context.mock.timers.enable({ apis: ['setTimeout'] });
+    const test = fixture();
+    try {
+      test.setPreparedImmediately(true);
+      test.renderer.render(playback(1400));
+      assert.deepEqual(test.calls.filter((call) => call.method === 'seekTo'), []);
+
+      // Advance to zero crossing while native audio has already played ~400ms ahead.
+      test.setServerNow(1400);
+      test.state.set({ ...test.state.getSnapshot(), status: 'playing', positionMs: 400, updatedAtMs: Date.now() });
+      context.mock.timers.tick(400);
+      assert.deepEqual(test.calls.filter((call) => call.method === 'seekTo').map((call) => call.value), [0]);
+    } finally { test.renderer.dispose(); }
+  });
+
   it('defers stopping native session across transient empty-track gaps', (context) => {
     context.mock.timers.enable({ apis: ['setTimeout'] });
     const test = fixture();

@@ -103,7 +103,6 @@ export interface YuzuControllerState {
   autoplayBlocked: boolean;
   isOnJukeboxPage: boolean;
   errorMessage: string;
-  settingsModalOpen: boolean;
   fullscreenPlayerOpen: boolean;
 }
 
@@ -129,7 +128,6 @@ const INITIAL_STATE: YuzuControllerState = {
   autoplayBlocked: false,
   isOnJukeboxPage: false,
   errorMessage: '',
-  settingsModalOpen: false,
   fullscreenPlayerOpen: false,
 };
 
@@ -253,7 +251,6 @@ export interface YuzuControllerActions {
   setPlaybackOffsetMs(offsetMs: number): void;
   setAutoListen(enabled: boolean): void;
   setShowMiniPlayer(enabled: boolean): void;
-  setSettingsModalOpen(open: boolean): void;
   setFullscreenPlayerOpen(open: boolean): void;
   clearError(): void;
   getDisplayPositionMs(): number;
@@ -1238,7 +1235,7 @@ export class YuzuController {
     this.renderer?.setPlaybackOffsetMs(offset);
     const playback = this.state.getSnapshot().playback;
     if (playback) {
-      this.renderer?.render(playback);
+      this.renderer?.render(playback, true);
       this.nativeRenderer?.render(playback, true);
     }
   }
@@ -1260,10 +1257,6 @@ export class YuzuController {
         ? { isOnJukeboxPage: true }
         : { isOnJukeboxPage: false, fullscreenPlayerOpen: false },
     );
-  }
-
-  setSettingsModalOpen(open: boolean): void {
-    this.patchState({ settingsModalOpen: open });
   }
 
   setFullscreenPlayerOpen(open: boolean): void {
@@ -1548,7 +1541,7 @@ export class YuzuController {
     const token = this.store.source.getSnapshot().sessionToken || undefined;
     const task = this.api.getRoomPlayback(roomId, token)
       .then((playback) => {
-        if (client !== this.client || roomId !== this.joinedRoomId || this.disposed) return;
+        if (this.playbackRecoveryTask !== task || client !== this.client || roomId !== this.joinedRoomId || this.disposed) return;
         const current = this.state.getSnapshot().playback;
         if (current && playback.updated_at < current.updated_at) return;
         const unchanged = Boolean(
@@ -1566,7 +1559,7 @@ export class YuzuController {
         this.handlePlaybackChanged(playback);
       })
       .catch(() => {
-        if (client === this.client && roomId === this.joinedRoomId && !this.disposed) {
+        if (this.playbackRecoveryTask === task && client === this.client && roomId === this.joinedRoomId && !this.disposed) {
           scheduleRetry();
         }
       })

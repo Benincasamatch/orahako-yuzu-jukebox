@@ -1,8 +1,9 @@
 import type { DerivedComponentProps, ObservableSource } from '@orahako/sdk';
 import { Button, useIsMobile } from '@orahako/ui-primitives';
 import { ChevronLeft, ChevronRight, Disc3, ExternalLink, Pause, Play, Volume2 } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
-import { resolveHttpUrl } from './config';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { CoverImage } from './components/cover-image';
+import { resolveCurrentCoverUrl } from './config';
 import type { YuzuControllerActions, YuzuControllerState } from './controller';
 import type { YuzuDictionary } from './i18n';
 import type { CurrentTrack } from './protocol/types';
@@ -57,9 +58,7 @@ export function YuzuMiniPlayerOverlay({
     return null;
   }
 
-  const coverSrc = current.cover_url
-    ? resolveHttpUrl(state.serverUrl, current.cover_url)
-    : '';
+  const coverSrc = resolveCurrentCoverUrl(state.serverUrl, current);
 
   if (isMobile) {
     return (
@@ -132,8 +131,19 @@ function MobileFloatingOrbPlayer({
   expandedRef.current = expanded;
   const cleanupDragRef = useRef<(() => void) | null>(null);
   const snapTimerRef = useRef<number | null>(null);
+  const pendingSnapClearRef = useRef(false);
   const expandedAtRef = useRef(0);
+  const suppressClickUntilRef = useRef(0);
   const isPlaying = Boolean(state.playback?.playing && !state.personalPaused);
+
+  useLayoutEffect(() => {
+    if (!pendingSnapClearRef.current) return;
+    pendingSnapClearRef.current = false;
+    if (containerRef.current) {
+      containerRef.current.style.transition = '';
+      containerRef.current.style.transform = '';
+    }
+  }, [side, bottomPx]);
 
   const openExpanded = () => {
     expandedAtRef.current = Date.now();
@@ -158,7 +168,7 @@ function MobileFloatingOrbPlayer({
 
   const onPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     if (!event.isPrimary) return;
-    if (expandedRef.current && event.target instanceof Element && event.target.closest('button')) {
+    if (expandedRef.current && event.target instanceof Element && event.target.closest('[data-orb-action]')) {
       return;
     }
 
@@ -197,6 +207,7 @@ function MobileFloatingOrbPlayer({
         if (commit && !wasExpanded) openExpanded();
         return;
       }
+      suppressClickUntilRef.current = Date.now() + 300;
 
       if (wasExpanded) {
         if (node) {
@@ -225,13 +236,17 @@ function MobileFloatingOrbPlayer({
         node.style.transition = 'transform 260ms cubic-bezier(0.22, 1, 0.36, 1)';
         node.style.transform = `translate3d(${snapDx}px, ${snapDy}px, 0)`;
         snapTimerRef.current = window.setTimeout(() => {
-          if (containerRef.current) {
-            containerRef.current.style.transition = '';
-            containerRef.current.style.transform = '';
-          }
-          setSide(nextSide);
-          setBottomPx(currentBottom);
           snapTimerRef.current = null;
+          if (nextSide === sideRef.current && currentBottom === bottomRef.current) {
+            if (containerRef.current) {
+              containerRef.current.style.transition = '';
+              containerRef.current.style.transform = '';
+            }
+          } else {
+            pendingSnapClearRef.current = true;
+            setSide(nextSide);
+            setBottomPx(currentBottom);
+          }
         }, 260);
       } else {
         setSide(nextSide);
@@ -302,7 +317,8 @@ function MobileFloatingOrbPlayer({
         tabIndex={!expanded ? 0 : undefined}
         aria-label={!expanded ? t('fullscreenPlayer') : undefined}
         onClickCapture={(event) => {
-          if (expanded && Date.now() - expandedAtRef.current < 320) {
+          const now = Date.now();
+          if ((expanded && now - expandedAtRef.current < 320) || now < suppressClickUntilRef.current) {
             event.preventDefault();
             event.stopPropagation();
           }
@@ -338,17 +354,17 @@ function MobileFloatingOrbPlayer({
               : `pointer-events-none h-10 w-10 rounded-[20px] ring-2 ${isPlaying ? 'ring-primary/80' : 'ring-border/60'}`
           }`}
         >
-          {coverSrc ? (
-            <img
-              src={coverSrc}
-              alt={current.title}
-              className={`h-full w-full object-cover ${!expanded && isPlaying ? 'yuzu-disc-spin' : ''}`}
-            />
-          ) : (
-            <span className="flex h-full w-full items-center justify-center text-muted-foreground">
-              <Disc3 className={`h-5 w-5 ${!expanded && isPlaying ? 'yuzu-disc-spin' : ''}`} />
-            </span>
-          )}
+          <CoverImage
+            src={coverSrc}
+            alt={current.title}
+            loading="eager"
+            className={`h-full w-full object-cover ${!expanded && isPlaying ? 'yuzu-disc-spin' : ''}`}
+            fallback={(
+              <span className="flex h-full w-full items-center justify-center text-muted-foreground">
+                <Disc3 className={`h-5 w-5 ${!expanded && isPlaying ? 'yuzu-disc-spin' : ''}`} />
+              </span>
+            )}
+          />
         </button>
 
         {/* Expanded controls: smoothly revealed & collapsed with the pill */}
@@ -378,11 +394,12 @@ function MobileFloatingOrbPlayer({
           </button>
 
           {state.autoplayBlocked ? (
-            <Button size="icon-sm" tabIndex={expanded ? 0 : -1} className="shrink-0 rounded-full" onClick={() => ctrl.resumeAfterGesture()} aria-label={t('tapToUnblockAudio')}>
+            <Button data-orb-action="" size="icon-sm" tabIndex={expanded ? 0 : -1} className="shrink-0 rounded-full" onClick={() => ctrl.resumeAfterGesture()} aria-label={t('tapToUnblockAudio')}>
               <Volume2 className="h-4 w-4" />
             </Button>
           ) : (
             <Button
+              data-orb-action=""
               size="icon-sm"
               variant="secondary"
               tabIndex={expanded ? 0 : -1}
@@ -395,6 +412,7 @@ function MobileFloatingOrbPlayer({
           )}
 
           <Button
+            data-orb-action=""
             size="icon-sm"
             variant="ghost"
             tabIndex={expanded ? 0 : -1}
@@ -409,6 +427,7 @@ function MobileFloatingOrbPlayer({
           </Button>
 
           <Button
+            data-orb-action=""
             size="icon-sm"
             variant="ghost"
             tabIndex={expanded ? 0 : -1}

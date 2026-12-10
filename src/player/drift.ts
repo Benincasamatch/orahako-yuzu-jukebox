@@ -84,6 +84,10 @@ export class DriftCorrector {
     return [];
   }
 
+  resetBaseline(): void {
+    this.baselineMs = null;
+  }
+
   reset(): void {
     this.playback = null;
     this.trackRef = null;

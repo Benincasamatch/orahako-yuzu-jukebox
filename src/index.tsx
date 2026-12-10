@@ -191,7 +191,6 @@ export default definePlugin({
         controller.setAutoListen(enabled);
       },
       setShowMiniPlayer: (enabled) => controller.setShowMiniPlayer(enabled),
-      setSettingsModalOpen: (open) => controller.setSettingsModalOpen(open),
       setFullscreenPlayerOpen: (open) => controller.setFullscreenPlayerOpen(open),
       clearError: () => controller.clearError(),
       getDisplayPositionMs: () => controller.getDisplayPositionMs(),
@@ -242,7 +241,7 @@ export default definePlugin({
             onRefresh: () => controller.refreshRooms(),
           },
           inject: () => ({
-            hooks: { state: stateObservable, hydrated: store.hydrated, route: ctx.router.current, roomsOpenSignal },
+            hooks: { state: stateObservable, route: ctx.router.current, roomsOpenSignal },
             controller: ctrlActions,
             onOpenAdmin: openAdminPage,
             onOpenSettings: openSettingsPage,

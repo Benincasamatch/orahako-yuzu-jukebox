@@ -1,6 +1,7 @@
 import { Button } from '@orahako/ui-primitives';
 import { Disc3, Heart, Plus } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { CoverImage } from './cover-image';
 import { formatDurationMs } from '../config';
 
 export interface TrackRowProps {
@@ -162,13 +163,7 @@ export function TrackCard({ cover, title, artist, subtitle, onOpen, onAdd, addDi
       className={`group relative flex w-40 shrink-0 flex-col gap-1.5 rounded-xl p-1.5 text-left transition-colors hover:bg-muted/50 ${onOpen ? 'cursor-pointer focus-visible:outline-2 focus-visible:outline-primary' : ''}`}
     >
       <div className="aspect-square w-full overflow-hidden rounded-lg bg-muted">
-        {cover ? (
-          <img src={cover} alt="" className="h-full w-full object-cover" loading="lazy" />
-        ) : (
-          <div className="flex h-full w-full items-center justify-center text-muted-foreground">
-            <Disc3 className="h-8 w-8" />
-          </div>
-        )}
+        <CoverImage src={cover} iconClassName="h-8 w-8" />
       </div>
       <p className="truncate text-[13px] font-medium text-foreground">{title}</p>
       <p className="truncate text-[12px] text-muted-foreground">{artist}</p>

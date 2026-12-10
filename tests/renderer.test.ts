@@ -73,6 +73,27 @@ describe('renderer personal pause', () => {
     } finally { renderer.dispose(); }
   });
 
+  it('seeks immediately on forceSync for small same-track calibration steps', () => {
+    const audio = new TestAudio();
+    const renderer = rendererFor(audio);
+    try {
+      const current = playback('calibrated');
+      renderer.render(current);
+      audio.dispatchEvent(new Event('loadedmetadata'));
+      assert.equal(audio.currentTime, 0);
+
+      // Establish a non-null baseline via tick(), then nudge by +50ms (<= 150ms threshold).
+      renderer.tick();
+      renderer.setPlaybackOffsetMs(50);
+      renderer.render(current, true);
+      assert.equal(audio.currentTime, 0.05);
+
+      // Subsequent tick at the newly calibrated position should not revert it.
+      renderer.tick();
+      assert.equal(audio.currentTime, 0.05);
+    } finally { renderer.dispose(); }
+  });
+
   it('reports audio failures as a translatable error code', () => {
     const audio = new TestAudio();
     const errors: string[] = [];

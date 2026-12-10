@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
+import { CoverImage } from '../components/cover-image';
 import { formatDurationMs } from '../config';
 import { LyricsPanel } from '../pages/lyrics-panel';
 import { activeLineIndex } from '../player/lyrics';
@@ -103,10 +104,11 @@ export function Fullscreen({
         {/* Soft ambient artwork backdrop */}
         {open && coverSrc && (
           <div aria-hidden className="pointer-events-none absolute inset-0 -z-10 overflow-hidden">
-            <img
+            <CoverImage
               src={coverSrc}
-              alt=""
+              loading="eager"
               className="h-full w-full scale-110 object-cover opacity-20 blur-xl saturate-125 dark:opacity-25"
+              fallback={null}
             />
             <div className="absolute inset-0 bg-gradient-to-b from-background/60 via-background/75 to-background/95" />
           </div>
@@ -175,9 +177,12 @@ export function Fullscreen({
                     isMobile ? 'cursor-pointer' : 'cursor-default'
                   } ${isPlaying ? 'scale-100' : 'scale-[0.94] opacity-90'}`}
                 >
-                  {coverSrc
-                    ? <img src={coverSrc} alt={track?.title ?? ''} className="h-full w-full object-cover" />
-                    : <Disc3 className="h-16 w-16 text-muted-foreground/70" />}
+                  <CoverImage
+                    src={coverSrc}
+                    alt={track?.title ?? ''}
+                    loading="eager"
+                    fallback={<Disc3 className="h-16 w-16 text-muted-foreground/70" />}
+                  />
                 </button>
 
                 {/* Single-line live lyric preview on mobile artwork mode */}

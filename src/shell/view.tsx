@@ -3,7 +3,7 @@ import { ListMusic, X } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { toast } from 'sonner';
-import { resolveHttpUrl } from '../config';
+import { resolveCurrentCoverUrl } from '../config';
 import type { YuzuError } from '../protocol/types';
 import { CollectionView } from '../views/collection';
 import { HomeView } from '../views/home';
@@ -44,7 +44,7 @@ export function JukeboxShell(props: JukeboxShellProps) {
   const handledRoom = useRef('');
   const previousRoom = useRef(state.currentRoomId);
   const current = state.playback?.current ?? null;
-  const coverSrc = current?.cover_url ? resolveHttpUrl(state.serverUrl, current.cover_url) : '';
+  const coverSrc = resolveCurrentCoverUrl(state.serverUrl, current);
 
   // A direct-room link is consumed exactly once. Password failures keep the room id only
   // long enough for the room picker to request credentials; both parameters are scrubbed.
