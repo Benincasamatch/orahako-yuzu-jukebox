@@ -43,15 +43,17 @@ export function HomeView({ t, state, ctrl, route, navigate, onNeedRoom, onOpenSe
     }
     let cancelled = false;
     setLoading(true);
-    void Promise.all([ctrl.myHistory(10), ctrl.hotTracks(7, 10), ctrl.listPlaylists()])
-      .then(([nextHistory, nextHot, nextPlaylists]) => {
+    void Promise.allSettled([ctrl.myHistory(10), ctrl.hotTracks(7, 10), ctrl.listPlaylists()])
+      .then(([historyRes, hotRes, playlistsRes]) => {
         if (cancelled) return;
-        setHistory(nextHistory);
-        setHot(nextHot);
-        setPlaylists(nextPlaylists.slice(0, 10));
-      })
-      .catch((error) => {
-        if (!cancelled) toast.error(errorText(error));
+        const errors: unknown[] = [];
+        if (historyRes.status === 'fulfilled') setHistory(historyRes.value);
+        else { setHistory([]); errors.push(historyRes.reason); }
+        if (hotRes.status === 'fulfilled') setHot(hotRes.value);
+        else { setHot([]); errors.push(hotRes.reason); }
+        if (playlistsRes.status === 'fulfilled') setPlaylists(playlistsRes.value.slice(0, 10));
+        else { setPlaylists([]); errors.push(playlistsRes.reason); }
+        if (errors.length === 3) toast.error(errorText(errors[0]));
       })
       .finally(() => {
         if (!cancelled) setLoading(false);

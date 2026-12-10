@@ -168,7 +168,12 @@ function useAdminDraft<T>(key: string, fallback: T): [T, Dispatch<SetStateAction
 
 function CopySecretButton({ t, value }: { t: AdminT; value: string }) {
   return <Button variant="outline" size="sm" onClick={() => {
-    void navigator.clipboard.writeText(value).then(() => toast.success(t('adminCopied'))).catch((error) => toast.error(error instanceof Error ? error.message : String(error)));
+    const clipboard = navigator.clipboard;
+    if (!clipboard) {
+      toast.error(t('clipboardUnavailable'));
+      return;
+    }
+    void clipboard.writeText(value).then(() => toast.success(t('adminCopied'))).catch((error) => toast.error(error instanceof Error ? error.message : String(error)));
   }}><Copy className="mr-1.5 h-4 w-4" />{t('adminCopy')}</Button>;
 }
 
@@ -1981,10 +1986,15 @@ function AdminPage({ t, ctrl, state }: { t: AdminT; ctrl: YuzuControllerActions;
                         size="sm"
                         onClick={() => {
                           const target = oidcDevice.verification_uri_complete || oidcDevice.verification_uri;
-                          void navigator.clipboard
-                            ?.writeText(target)
+                          const clipboard = navigator.clipboard;
+                          if (!clipboard) {
+                            toast.error(t('clipboardUnavailable'));
+                            return;
+                          }
+                          void clipboard
+                            .writeText(target)
                             .then(() => toast.success(t('adminOidcCopied')))
-                            .catch(() => {});
+                            .catch((error) => toast.error(error instanceof Error ? error.message : String(error)));
                         }}
                       >
                         <Copy className="mr-1.5 h-3.5 w-3.5" />

@@ -14,6 +14,7 @@ const EMPTY_TRACK_STOP_DELAY_MS = 5_000;
 const SEEK_ALIGN_TOLERANCE_MS = 150;
 const DRIFT_SAMPLE_INTERVAL_MS = 5_000;
 const SEEK_SETTLE_MS = 1_000;
+const LYRIC_RETRY_DELAY_MS = 800;
 const LYRIC_PROVIDER_ID = 'community.yuzu-jukebox';
 
 function formatLrcTimestamp(ms: number): string {
@@ -81,6 +82,7 @@ export class NativeAudioRenderer {
   private loadedCanControl = false;
   private startTimer: ReturnType<typeof setTimeout> | null = null;
   private emptyStopTimer: ReturnType<typeof setTimeout> | null = null;
+  private lyricRetryTimer: ReturnType<typeof setTimeout> | null = null;
   private personalPaused = false;
   private disposed = false;
   private lastDriftPollAt = 0;
@@ -155,7 +157,7 @@ export class NativeAudioRenderer {
     this.loadedCanControl = canControl;
     void this.session.setMetadata({
       canNext: canControl,
-      canSeek: canControl,
+      canSeek: false,
     }).catch(() => {});
   }
 
@@ -167,15 +169,27 @@ export class NativeAudioRenderer {
     if (this.loadedTrackRef !== trackRef) return;
     const current = this.playback?.current;
     if (!current || current.track_ref !== trackRef) return;
+    this.cancelLyricRetryTimer();
     const { roomName } = this.getOptions();
     const lyricInfo = buildLyricInfoExtra(
       { trackId: trackRef, title: current.title, artist: current.artist, album: current.album ?? roomName },
       lines,
     );
-    void this.session.setMetadata({
-      trackId: trackRef,
-      extras: { lyricInfo },
-    }).catch(() => {});
+    const push = () => {
+      void this.session.setMetadata({
+        trackId: trackRef,
+        extras: { lyricInfo },
+      }).catch(() => {});
+    };
+    push();
+    // ColorOS SystemUI debounce window can swallow the first submission; retry once idempotently.
+    if (lyricInfo !== null) {
+      this.lyricRetryTimer = setTimeout(() => {
+        this.lyricRetryTimer = null;
+        if (this.disposed || this.loadedTrackRef !== trackRef) return;
+        push();
+      }, LYRIC_RETRY_DELAY_MS);
+    }
   }
 
   get isPersonalPaused(): boolean {
@@ -198,7 +212,12 @@ export class NativeAudioRenderer {
       ? resolveHttpUrl(this.httpBase, current.stream_url)
       : null;
 
-    const timelineChanged = this.playback !== null && this.playback.updated_at !== playback.updated_at;
+    const timelineChanged = this.playback !== null && (
+      this.playback.updated_at !== playback.updated_at ||
+      this.playback.position_ms !== playback.position_ms ||
+      this.playback.playing !== playback.playing ||
+      this.playback.rate !== playback.rate
+    );
     const offsetMs = this.getOptions().playbackOffsetMs;
     const calibrated = offsetMs === 0 ? playback : { ...playback, position_ms: playback.position_ms + offsetMs };
     const initialIntents = this.corrector.onPlayback(calibrated, this.clock.serverNow());
@@ -232,6 +251,7 @@ export class NativeAudioRenderer {
 
     const mediaChanged = current.track_ref !== this.loadedTrackRef || streamUrl !== this.loadedStreamUrl;
     if (this.lyricsTrackRef !== null && this.lyricsTrackRef !== current.track_ref) {
+      this.cancelLyricRetryTimer();
       this.lyricsTrackRef = null;
       this.lyricLines = null;
     }
@@ -278,7 +298,7 @@ export class NativeAudioRenderer {
       this.loadedCanControl = canControl;
       void this.session.setMetadata({
         canNext: canControl,
-        canSeek: canControl,
+        canSeek: false,
       }).catch(() => {});
     }
 
@@ -365,6 +385,7 @@ export class NativeAudioRenderer {
     this.personalPaused = true;
     this.cancelStartTimer();
     this.cancelEmptyStopTimer();
+    this.cancelLyricRetryTimer();
     this.loadedTrackRef = null;
     this.loadedStreamUrl = null;
     this.reportedErrorTrackRef = null;
@@ -378,6 +399,7 @@ export class NativeAudioRenderer {
     this.disposed = true;
     this.cancelStartTimer();
     this.cancelEmptyStopTimer();
+    this.cancelLyricRetryTimer();
     this.unsubscribeState();
     this.corrector.reset();
     if (this.loadedTrackRef !== null) {
@@ -456,8 +478,8 @@ export class NativeAudioRenderer {
       muted,
       canNext: canControl,
       canPrevious: false,
-      canSeek: canControl,
-      ...(lyricInfo ? { extras: { lyricInfo } } : {}),
+      canSeek: false,
+      extras: { lyricInfo },
     }).catch(() => {});
   }
 
@@ -482,6 +504,7 @@ export class NativeAudioRenderer {
 
   private stopLoadedTrack(): void {
     this.cancelEmptyStopTimer();
+    this.cancelLyricRetryTimer();
     if (this.loadedTrackRef === null) return;
     this.loadedTrackRef = null;
     this.loadedStreamUrl = null;
@@ -502,5 +525,11 @@ export class NativeAudioRenderer {
     if (this.emptyStopTimer === null) return;
     clearTimeout(this.emptyStopTimer);
     this.emptyStopTimer = null;
+  }
+
+  private cancelLyricRetryTimer(): void {
+    if (this.lyricRetryTimer === null) return;
+    clearTimeout(this.lyricRetryTimer);
+    this.lyricRetryTimer = null;
   }
 }

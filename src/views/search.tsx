@@ -156,12 +156,13 @@ export function SearchView(props: ViewProps) {
         if (cancelled || request !== version.current) return;
         setProfile(nextProfile);
         if (!nextProfile.entity_id) return;
-        const tracks = await ctrl.searchEntityTracks(provider, 'artist', nextProfile.entity_id, { offset: 0, limit: SEARCH_PAGE_SIZE });
+        const resolvedProvider = nextProfile.provider || provider;
+        const tracks = await ctrl.searchEntityTracks(resolvedProvider, 'artist', nextProfile.entity_id, { offset: 0, limit: SEARCH_PAGE_SIZE });
         if (cancelled || request !== version.current) return;
         setDrillTracks(tracks);
         setDrillHasMore(tracks.length === SEARCH_PAGE_SIZE);
         if (providerInfo?.capabilities?.entity_albums) {
-          const nextAlbums = await ctrl.searchEntityAlbums(provider, nextProfile.entity_id, { offset: 0, limit: SEARCH_PAGE_SIZE });
+          const nextAlbums = await ctrl.searchEntityAlbums(resolvedProvider, nextProfile.entity_id, { offset: 0, limit: SEARCH_PAGE_SIZE });
           if (cancelled || request !== version.current) return;
           setAlbums(nextAlbums);
           setAlbumsHasMore(nextAlbums.length === SEARCH_PAGE_SIZE);

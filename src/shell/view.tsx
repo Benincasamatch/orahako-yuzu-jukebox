@@ -43,6 +43,7 @@ export function JukeboxShell(props: JukeboxShellProps) {
   const clearPendingRoom = useCallback(() => setPendingRoom(null), []);
   const handledRoom = useRef('');
   const previousRoom = useRef(state.currentRoomId);
+  const openFullscreenOnTrack = useRef(false);
   const current = state.playback?.current ?? null;
   const coverSrc = resolveCurrentCoverUrl(state.serverUrl, current);
 
@@ -58,7 +59,7 @@ export function JukeboxShell(props: JukeboxShellProps) {
       : ctrl.connectAndJoin({ roomId: route.room, password });
     void joining.then(() => {
       replace({ ...route, room: '', roomKey: '' });
-      if (state.playback?.current) ui.setFullscreen(true);
+      openFullscreenOnTrack.current = true;
     }).catch((error: unknown) => {
       if ((error as YuzuError)?.code === 'forbidden') {
         setPendingRoom({ id: route.room });
@@ -81,13 +82,25 @@ export function JukeboxShell(props: JukeboxShellProps) {
   }, [roomsOpenTick, ui.setPanel]);
 
   useEffect(() => {
+    if (!openFullscreenOnTrack.current) return;
+    if (state.currentRoomId) {
+      openFullscreenOnTrack.current = false;
+      if (state.playback?.current) ui.setFullscreen(true);
+    }
+  }, [state.currentRoomId, state.playback?.current]);
+
+  useEffect(() => {
     if (previousRoom.current && !state.currentRoomId) ui.setFullscreen(false);
     previousRoom.current = state.currentRoomId;
   }, [state.currentRoomId]);
 
-  const openArtist = (name: string) => {
+  const openArtist = (name: string, opts?: { provider?: string; entityId?: string }) => {
     ui.setFullscreen(false);
-    const provider = route.provider || searchProvider || state.providers[0]?.id || '';
+    const provider = opts?.provider || route.provider || searchProvider || state.providers[0]?.id || '';
+    if (opts?.entityId && provider) {
+      navigate({ view: 'search', detail: { kind: 'entity', category: 'artist', id: opts.entityId, provider }, query: '', provider, room: '', roomKey: '' });
+      return;
+    }
     navigate({ view: 'search', detail: { kind: 'artist', name, provider }, query: '', provider, room: '', roomKey: '' });
   };
 

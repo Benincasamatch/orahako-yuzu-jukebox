@@ -143,6 +143,7 @@ export interface YuzuControllerActions {
   logout(): Promise<void>;
   refreshRooms(): Promise<void>;
   getRoomPassword(roomId: string, serverUrl?: string): string;
+  clearRoomPassword(roomId: string, serverUrl?: string): void;
   joinRoom(roomId: string, password?: string): Promise<void>;
   leaveRoom(): Promise<void>;
   searchTracks(query: string, provider?: string, options?: { offset?: number; limit?: number }): Promise<SearchTrackItem[]>;
@@ -344,10 +345,8 @@ export class YuzuController {
               void this.skipRoom().catch((error: unknown) => this.patchState({ errorMessage: this.formatError(error) }));
             }
             break;
+          // System media seek is intentionally ignored in shared rooms to prevent accidental global seeks.
           case 'seek':
-            if (current.capabilities.controller && event.positionMs !== undefined) {
-              void this.seekRoom(event.positionMs).catch((error: unknown) => this.patchState({ errorMessage: this.formatError(error) }));
-            }
             break;
         }
       });
@@ -539,6 +538,10 @@ export class YuzuController {
   getRoomPassword(roomId: string, serverUrl = this.store.source.getSnapshot().serverUrl): string {
     const roomPasswords = this.store.source.getSnapshot().roomPasswords ?? {};
     return roomPasswords[roomCredentialKey(serverUrl, roomId)] ?? '';
+  }
+
+  clearRoomPassword(roomId: string, serverUrl = this.store.source.getSnapshot().serverUrl): void {
+    this.store.actions.clearRoomPassword(serverUrl, roomId);
   }
 
   async joinRoom(roomId: string, password?: string): Promise<void> {

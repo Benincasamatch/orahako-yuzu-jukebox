@@ -96,10 +96,10 @@ export function useDisplayPosition(
   useEffect(() => {
     if (!enabled) return;
     setPositionMs(ctrl.getDisplayPositionMs());
-    if (!state.playback?.playing) return;
+    if (!state.playback?.playing || state.personalPaused) return;
     const timer = setInterval(() => setPositionMs(ctrl.getDisplayPositionMs()), 500);
     return () => clearInterval(timer);
-  }, [ctrl, state.playback, enabled]);
+  }, [ctrl, state.playback, state.personalPaused, enabled]);
   useEffect(() => { setDraft(null); }, [entryId]);
   return { positionMs, draft, setDraft };
 }
@@ -615,7 +615,7 @@ function YuzuDesktopPlayerBar({
           </div>
         </div>
       </div>
-      {queueOpen && <YuzuQueueDrawer t={t} state={state} ctrl={ctrl} onClose={closeQueue} />}
+      {queueOpen && <YuzuQueueDrawer t={t} state={state} ctrl={ctrl} onClose={closeQueue} onChooseRoom={onOpenPage} />}
     </>
   );
 }

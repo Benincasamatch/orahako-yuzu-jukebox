@@ -18,6 +18,7 @@ import { LyricsPanel } from '../pages/lyrics-panel';
 import { activeLineIndex } from '../player/lyrics';
 import { Slider } from '../slider';
 import type { ViewProps } from '../views/props';
+import { tokenizeArtists } from './artist';
 import { useDisplayPosition, useTrackLikes } from './player-bar';
 
 const TAP_MAX_DISTANCE_PX = 8;
@@ -28,7 +29,7 @@ interface FullscreenProps extends Pick<ViewProps, 't' | 'state' | 'ctrl'> {
   onClose: () => void;
   coverSrc: string;
   muted: boolean;
-  onOpenArtist: (name: string) => void;
+  onOpenArtist: (name: string, opts?: { provider?: string; entityId?: string }) => void;
   onOpenQueue: () => void;
 }
 
@@ -63,6 +64,8 @@ export function Fullscreen({
   const activeLine = activeIdx >= 0 ? state.lyrics[activeIdx] : null;
   const isPlaying = Boolean(track && state.playback?.playing && !state.personalPaused);
   const queueCount = state.queue.length;
+  const trackProvider = track?.track_ref.includes(':') ? track.track_ref.split(':')[0] : undefined;
+  const artistTokens = track ? tokenizeArtists(track.artist, track.contributors) : [];
 
   const perform = (operation: Promise<void>) => {
     void operation.catch((error) => toast.error(error instanceof Error ? error.message : String(error)));
@@ -235,13 +238,22 @@ export function Fullscreen({
                   </p>
                   {track && (
                     <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-sm text-muted-foreground">
-                      <button
-                        type="button"
-                        className="truncate hover:text-foreground hover:underline"
-                        onClick={() => onOpenArtist(track.artist)}
-                      >
-                        {track.artist}
-                      </button>
+                      <span className="min-w-0 truncate">
+                        {artistTokens.map((token, index) => (
+                          token.name ? (
+                            <button
+                              key={`${token.name}-${index}`}
+                              type="button"
+                              className="hover:text-foreground hover:underline"
+                              onClick={() => onOpenArtist(token.name!, { provider: trackProvider, entityId: token.entityId })}
+                            >
+                              {token.text}
+                            </button>
+                          ) : (
+                            <span key={`sep-${index}`}>{token.text}</span>
+                          )
+                        ))}
+                      </span>
                       {(track.requester_name || track.requested_by) && (
                         <span className="truncate text-xs opacity-80">
                           · {track.requester_name || track.requested_by}

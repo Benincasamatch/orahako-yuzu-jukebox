@@ -174,6 +174,16 @@ export const yuzuStore = defineStore({
         return { ...prev, roomPasswords: { ...roomPasswords, [key]: password } };
       });
     },
+    clearRoomPassword(state, serverUrl: string, roomId: string) {
+      const key = roomCredentialKey(serverUrl, roomId);
+      state.set((prev) => {
+        const roomPasswords = prev.roomPasswords ?? {};
+        if (!Object.hasOwn(roomPasswords, key)) return prev;
+        const next = { ...roomPasswords };
+        delete next[key];
+        return { ...prev, roomPasswords: next };
+      });
+    },
     setAutoListen(state, autoListen: boolean) {
       state.set((prev) => ({ ...prev, autoListen }));
     },

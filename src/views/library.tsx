@@ -85,12 +85,17 @@ export function LibraryView(props: ViewProps) {
   const coverInputRef = useRef<HTMLInputElement | null>(null);
   const enqueue = useEnqueue({ ctrl, canAdd: Boolean(state.currentRoomId), onNeedRoom });
   const canManage = Boolean(state.identity?.roles.includes('media_admin'));
-  const canCreate = canManage;
+  const canCreate = Boolean(state.identity && state.identity.kind !== 'guest');
   const canManagePlaylist = (playlist: PlaylistInfo) => Boolean(state.identity && (canManage || playlist.created_by === state.identity.id));
   const canEditMeta = Boolean(detail && canManagePlaylist(detail.playlist));
-  const playlistToken = playlists.map((item) => item.id).join('\u0000');
+  const online = state.connStatus === 'online';
 
   useEffect(() => {
+    if (!online) {
+      setPlaylists([]);
+      setLoading(false);
+      return;
+    }
     let cancelled = false;
     setLoading(true);
     void ctrl.listPlaylists()
@@ -98,7 +103,7 @@ export function LibraryView(props: ViewProps) {
       .catch((error) => { if (!cancelled) toast.error(errorText(error)); })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
-  }, [ctrl, state.serverUrl, detailId, playlistToken]);
+  }, [ctrl, online, state.serverUrl, detailId]);
 
   const refreshDetail = async (id: string, keepCount: number) => {
     const first = await ctrl.getPlaylist(id, 0, PAGE_SIZE);

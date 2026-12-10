@@ -87,6 +87,7 @@ export default definePlugin({
       refreshRooms: () => controller.refreshRooms(),
       joinRoom: (roomId, password) => withFeedback(() => controller.joinRoom(roomId, password)),
       getRoomPassword: (roomId, serverUrl) => controller.getRoomPassword(roomId, serverUrl),
+      clearRoomPassword: (roomId, serverUrl) => controller.clearRoomPassword(roomId, serverUrl),
       leaveRoom: () => controller.leaveRoom(),
       searchTracks: (q, provider, options) => withActivity('search', () => controller.searchTracks(q, provider, options)),
       getOidcConfig: () => controller.getOidcConfig(),

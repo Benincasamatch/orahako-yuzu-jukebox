@@ -539,6 +539,7 @@ describe('controller lifecycle', () => {
     assert.equal(setTrackCall?.artworkUrl, 'https://music.example.org/cover.jpg');
     assert.equal(setTrackCall?.playing, true);
     assert.equal(setTrackCall?.canNext, true);
+    assert.equal(setTrackCall?.canSeek, false);
     const initialLyricInfo = JSON.parse(setTrackCall?.extras?.lyricInfo ?? '{}') as Record<string, unknown>;
     assert.equal(initialLyricInfo.songName, 'room');
     assert.equal(initialLyricInfo.artist, 'Artist');
@@ -566,7 +567,22 @@ describe('controller lifecycle', () => {
     assert.equal(updatedLyricInfo.lyric, '[00:05.500]Next track line');
     assert.equal(updatedLyricInfo.translationLyric, undefined);
 
+    // Same-track room seek immediately calls seekTo on the native session even without polling.
+    const seeksBefore = calls.filter((c) => c.method === 'seekTo').length;
+    test.broadcast('playback.changed', {
+      current: { entry_id: 'entry-2', track_ref: 'p:next', title: 'Next Track', artist: 'Singer B', duration_ms: 120_000, requested_by: 'listener', added_at: 2000, stream_url: '/next', cover_url: '/next.jpg' },
+      position_ms: 45_000,
+      updated_at: Date.now(),
+      playing: true,
+      rate: 1,
+    });
+    await turn();
+    const seeksAfter = calls.filter((c) => c.method === 'seekTo');
+    assert.equal(seeksAfter.length, seeksBefore + 1);
+    assert.ok(Math.abs((seeksAfter.at(-1)?.arg as number) - 45_000) < 500);
+
     // Native lockscreen/notification actions update controller and room controls.
+    // System media seek is intentionally ignored to prevent accidental global room seeks.
     for (const fn of actionListeners) fn({ action: 'pause' });
     await turn();
     assert.equal(test.controller.state.getSnapshot().personalPaused, true);
@@ -576,7 +592,7 @@ describe('controller lifecycle', () => {
     for (const fn of actionListeners) fn({ action: 'seek', positionMs: 32_000 });
     await turn();
     assert.equal(test.requests.filter((r) => r.type === 'playback.skip').length, 1);
-    assert.equal(test.requests.filter((r) => r.type === 'playback.seek').length, 1);
+    assert.equal(test.requests.filter((r) => r.type === 'playback.seek').length, 0);
 
     // Interruption by another plugin transitions local playback to paused without reclaiming audio.
     test.controller.togglePersonalPause();

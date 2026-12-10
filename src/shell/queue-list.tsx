@@ -35,6 +35,7 @@ type DragHandleProps = {
   onPointerMove: PointerEventHandler<HTMLSpanElement>;
   onPointerUp: PointerEventHandler<HTMLSpanElement>;
   onPointerCancel: PointerEventHandler<HTMLSpanElement>;
+  onLostPointerCapture: PointerEventHandler<HTMLSpanElement>;
 };
 
 interface QueueListProps extends Pick<ViewProps, 't' | 'state' | 'ctrl'> {
@@ -279,6 +280,7 @@ function QueueRows({ t, queue, serverUrl, identityId, canControl, scrollRef, onM
     },
     onPointerUp: (event) => finishDrag(event.pointerId, true),
     onPointerCancel: (event) => finishDrag(event.pointerId, false),
+    onLostPointerCapture: (event) => finishDrag(event.pointerId, false),
   });
 
   return (

@@ -55,7 +55,7 @@ export function TrackRow({
     setImgFailed(false);
   }, [cover]);
   const showImage = Boolean(cover && !imgFailed);
-  const meta = [artist, durationMs ? formatDurationMs(durationMs) : '', requester ? `· ${requester}` : '']
+  const meta = [artist, durationMs ? formatDurationMs(durationMs) : '', requester ?? '']
     .filter(Boolean)
     .join(' · ');
   return (

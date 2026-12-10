@@ -96,7 +96,19 @@ export function LyricsPanel({ lines, activeIndex, emptyText, followText, large =
         ))}
         <li aria-hidden className="h-[50%]" />
       </ol>
-      {!following && <Button size="sm" variant="secondary" className="absolute bottom-2 left-1/2 max-w-full -translate-x-1/2" onClick={resume}>{followText}</Button>}
+      {!following && (
+        <Button
+          size="sm"
+          variant="secondary"
+          className="absolute bottom-2 left-1/2 max-w-full -translate-x-1/2"
+          onClick={(event) => {
+            event.stopPropagation();
+            resume();
+          }}
+        >
+          {followText}
+        </Button>
+      )}
     </div>
   );
 }

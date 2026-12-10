@@ -7,7 +7,7 @@
   "kind": "feature",
   "entry": "dist/index.js",
   "styles": ["dist/index.css"],
-  "categories": ["entertainment"],
+  "categories": ["toybox"],
   "hosts": ["jukebox.yuna.welain.com"],
   "customHosts": true,
   "inject": ["ui", "slots", "settings", "router", "i18n", "storage", "http"],

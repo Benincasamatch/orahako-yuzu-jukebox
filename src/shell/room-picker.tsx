@@ -15,11 +15,12 @@ import {
 import { ArrowRight, Check, ChevronDown, LockKeyhole, LogOut, Pause, Play, Shield, SkipForward, Users } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
-import { formatDurationMs, roomCredentialKey } from '../config';
+import { formatDurationMs } from '../config';
 import type { YuzuError, RoomSummary } from '../protocol/types';
 import type { ViewProps } from '../views/props';
 import { Slider } from '../slider';
 import { VolumeControl } from '../volume-control';
+import { useDisplayPosition } from './player-bar';
 
 interface RoomPickerProps extends Pick<ViewProps, 't' | 'state' | 'ctrl'> {
   onOpenSettings: () => void;
@@ -48,8 +49,6 @@ export function RoomPicker({ t, state, ctrl, onOpenSettings, onOpenAdmin, initia
   const [directId, setDirectId] = useState('');
   const [directPassword, setDirectPassword] = useState('');
   const [directOpen, setDirectOpen] = useState(false);
-  const [positionMs, setPositionMs] = useState(() => ctrl.getDisplayPositionMs());
-  const [seekDraft, setSeekDraft] = useState<number | null>(null);
   const [roomVolume, setRoomVolume] = useState<number | null | undefined>(undefined);
   const [volumeError, setVolumeError] = useState('');
   const [volumeSaving, setVolumeSaving] = useState(false);
@@ -58,6 +57,7 @@ export function RoomPicker({ t, state, ctrl, onOpenSettings, onOpenAdmin, initia
   const canAdmin = Boolean(state.identity?.roles.some((role) => role === 'room_admin' || role === 'media_admin'));
   const current = state.playback?.current ?? null;
   const durationMs = current?.duration_ms ?? 0;
+  const { positionMs, draft: seekDraft, setDraft: setSeekDraft } = useDisplayPosition(state, ctrl, current?.entry_id);
   const currentRoom = state.rooms.find((room) => room.id === state.currentRoomId);
   const providerId = current?.track_ref.split(':')[0] ?? '';
   const providerName = state.providers.find((provider) => provider.id === providerId)?.name ?? '';
@@ -70,12 +70,7 @@ export function RoomPicker({ t, state, ctrl, onOpenSettings, onOpenAdmin, initia
     ),
   );
 
-  useEffect(() => {
-    if (!state.playback?.playing) return;
-    const timer = setInterval(() => setPositionMs(ctrl.getDisplayPositionMs()), 500);
-    return () => clearInterval(timer);
-  }, [ctrl, state.playback]);
-  useEffect(() => { setSeekDraft(null); }, [current?.entry_id, state.currentRoomId]);
+  useEffect(() => { setSeekDraft(null); }, [state.currentRoomId, setSeekDraft]);
 
   useEffect(() => {
     if (!initialRoom) return;
@@ -120,7 +115,7 @@ export function RoomPicker({ t, state, ctrl, onOpenSettings, onOpenAdmin, initia
         const code = errorCode(error);
         if (code === 'forbidden') {
           // Drop the stored credential so the next attempt cannot silently replay it.
-          ctrl.getRoomPassword(room.id);
+          ctrl.clearRoomPassword(room.id);
           setPendingRoom(room);
           setPasswordDraft('');
           toast.error(errorText(error));
@@ -278,12 +273,7 @@ export function RoomPicker({ t, state, ctrl, onOpenSettings, onOpenAdmin, initia
                   if (!id) return;
                   const saved = ctrl.getRoomPassword(id);
                   const password = directPassword || saved;
-                  if (!password) {
-                    setPendingRoom({ id, name: id });
-                    setPasswordDraft('');
-                    return;
-                  }
-                  join({ id, name: id }, password);
+                  join({ id, name: id }, password || undefined);
                 }}
               >
                 <ArrowRight className="h-4 w-4" />
