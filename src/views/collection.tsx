@@ -2,7 +2,7 @@ import { Button, Empty, EmptyHeader, EmptyMedia, EmptyTitle, Spinner } from '@or
 import { ArrowLeft, Radio } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
-import { resolveHttpUrl } from '../config';
+import { resolveTrackCoverUrl } from '../config';
 import { TrackRow } from '../components/track-row';
 import type { SearchTrackItem } from '../protocol/types';
 import { EnqueueFab } from './enqueue-fab';
@@ -97,7 +97,7 @@ export function CollectionView({ t, state, ctrl, route, back, onNeedRoom }: View
             <TrackRow
               key={`${track.track_ref}:${index}`}
               index={index + 1}
-              cover={track.cover_url ? resolveHttpUrl(state.serverUrl, track.cover_url) : undefined}
+              cover={resolveTrackCoverUrl(state.serverUrl, track.track_ref)}
               title={track.title}
               artist={track.artist}
               durationMs={track.duration_ms}

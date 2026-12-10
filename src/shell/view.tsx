@@ -1,8 +1,9 @@
 import { Button, Drawer, DrawerContent, DrawerHeader, DrawerTitle, ResponsiveModal, ResponsiveModalBody, ResponsiveModalContent, ResponsiveModalHeader, ResponsiveModalTitle } from '@orahako/ui-primitives';
 import { ListMusic, X } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { toast } from 'sonner';
-import { resolveHttpUrl } from '../config';
+import { resolveCurrentCoverUrl } from '../config';
 import type { YuzuError } from '../protocol/types';
 import { CollectionView } from '../views/collection';
 import { HomeView } from '../views/home';
@@ -10,7 +11,7 @@ import { LibraryView } from '../views/library';
 import type { ViewProps } from '../views/props';
 import { SearchView } from '../views/search';
 import { Fullscreen } from './fullscreen';
-import { CompactPlayerBar, PlayerBar, useDisplayPosition } from './player-bar';
+import { CompactPlayerBar, PlayerBar } from './player-bar';
 import { RoomPicker } from './room-picker';
 import { QueueList } from './queue-list';
 import { useShellUi } from './use-shell';
@@ -20,6 +21,7 @@ export interface JukeboxShellProps extends Omit<ViewProps, 'onNeedRoom' | 'libra
   muted: boolean;
   setVolume: (volume: number) => void;
   setMuted: (muted: boolean) => void;
+  roomsOpenTick?: number;
 }
 
 /**
@@ -29,7 +31,7 @@ export interface JukeboxShellProps extends Omit<ViewProps, 'onNeedRoom' | 'libra
 export function JukeboxShell(props: JukeboxShellProps) {
   const {
     t, state, ctrl, route, navigate, replace, back, onOpenAdmin, onOpenSettings,
-    volume, muted, setVolume, setMuted, searchProvider, setSearchProvider,
+    volume, muted, setVolume, setMuted, searchProvider, setSearchProvider, roomsOpenTick = 0,
   } = props;
   const ui = useShellUi({
     canControl: Boolean(state.capabilities.controller),
@@ -37,13 +39,12 @@ export function JukeboxShell(props: JukeboxShellProps) {
     fullscreen: state.fullscreenPlayerOpen,
     setFullscreen: ctrl.setFullscreenPlayerOpen,
   });
-  const { positionMs } = useDisplayPosition(state, ctrl, state.playback?.current?.entry_id);
   const [pendingRoom, setPendingRoom] = useState<{ id: string; password?: string } | null>(null);
   const clearPendingRoom = useCallback(() => setPendingRoom(null), []);
   const handledRoom = useRef('');
   const previousRoom = useRef(state.currentRoomId);
   const current = state.playback?.current ?? null;
-  const coverSrc = current?.cover_url ? resolveHttpUrl(state.serverUrl, current.cover_url) : '';
+  const coverSrc = resolveCurrentCoverUrl(state.serverUrl, current);
 
   // A direct-room link is consumed exactly once. Password failures keep the room id only
   // long enough for the room picker to request credentials; both parameters are scrubbed.
@@ -70,6 +71,14 @@ export function JukeboxShell(props: JukeboxShellProps) {
     });
     // The handled key is the idempotence guard; live playback need not retrigger a join.
   }, [route.room, route.roomKey, state.connStatus]);
+
+  const lastRoomsOpenTick = useRef(roomsOpenTick);
+  useEffect(() => {
+    if (roomsOpenTick !== lastRoomsOpenTick.current) {
+      lastRoomsOpenTick.current = roomsOpenTick;
+      ui.setPanel('rooms');
+    }
+  }, [roomsOpenTick, ui.setPanel]);
 
   useEffect(() => {
     if (previousRoom.current && !state.currentRoomId) ui.setFullscreen(false);
@@ -98,44 +107,48 @@ export function JukeboxShell(props: JukeboxShellProps) {
 
   return (
     <div
-      className="mx-auto flex w-full max-w-5xl flex-col gap-5 pb-[calc(var(--mobile-bottom-nav-height,4rem)+4.25rem+var(--safe-area-inset-bottom,0px))] md:pb-0"
+      className="flex w-full min-w-0 flex-col gap-5 pb-[calc(var(--mobile-bottom-nav-height,calc(4rem+var(--safe-area-inset-bottom,0px)))+4.75rem)] md:pb-0"
       data-yuzu-shell={ui.mobile ? 'mobile' : ''}
     >
       {main}
 
-      {!ui.mobile ? (
-        <>
-          <PlayerBar
-            t={t} state={state} ctrl={ctrl} volume={volume} muted={muted} panel={ui.panel}
-            onToggleQueue={() => ui.togglePanel('queue')} onToggleRooms={() => ui.togglePanel('rooms')}
-            onOpenFullscreen={() => ui.setFullscreen(true)} onChooseRoom={() => ui.setPanel('rooms')}
-          />
-          {ui.panel === 'queue' && (
-            <DesktopQueuePopover
-              t={t}
-              state={state}
-              ctrl={ctrl}
-              onClose={closeOverlay}
-              onChooseRoom={() => ui.setPanel('rooms')}
+      {typeof document !== 'undefined' && createPortal(
+        !ui.mobile ? (
+          <>
+            <PlayerBar
+              t={t} state={state} ctrl={ctrl} volume={volume} muted={muted} panel={ui.panel}
+              onToggleQueue={() => ui.togglePanel('queue')} onToggleRooms={() => ui.togglePanel('rooms')}
+              onOpenFullscreen={() => ui.setFullscreen(true)} onChooseRoom={() => ui.setPanel('rooms')}
             />
-          )}
-        </>
-      ) : (
-        <>
+            {ui.panel === 'queue' && (
+              <DesktopQueuePopover
+                t={t}
+                state={state}
+                ctrl={ctrl}
+                onClose={closeOverlay}
+                onChooseRoom={() => ui.setPanel('rooms')}
+              />
+            )}
+          </>
+        ) : (
           <CompactPlayerBar
             t={t} state={state} ctrl={ctrl} panel={ui.panel}
-            onToggleQueue={() => ui.togglePanel('queue')} onToggleRooms={() => ui.togglePanel('rooms')}
+            onToggleQueue={() => ui.togglePanel('queue')}
             onOpenFullscreen={() => ui.setFullscreen(true)} onChooseRoom={() => ui.setPanel('rooms')}
           />
-          <Drawer open={ui.panel === 'queue'} onOpenChange={(open) => { if (!open) closeOverlay(); }}>
-            <DrawerContent className="flex max-h-[85dvh] flex-col">
-              <DrawerHeader className="pb-2"><DrawerTitle>{t('shellQueue')}</DrawerTitle></DrawerHeader>
-              <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">
-                <QueueList t={t} state={state} ctrl={ctrl} onChooseRoom={() => ui.setPanel('rooms')} />
-              </div>
-            </DrawerContent>
-          </Drawer>
-        </>
+        ),
+        document.body,
+      )}
+
+      {ui.mobile && (
+        <Drawer open={ui.panel === 'queue'} onOpenChange={(open) => { if (!open) closeOverlay(); }}>
+          <DrawerContent className="flex h-[80dvh] max-h-[85dvh] flex-col">
+            <DrawerHeader className="shrink-0 pb-2"><DrawerTitle>{t('shellQueue')}</DrawerTitle></DrawerHeader>
+            <div className="flex min-h-0 flex-1 flex-col overflow-hidden px-2 pb-[calc(var(--safe-area-inset-bottom,0px)+1rem)]">
+              <QueueList t={t} state={state} ctrl={ctrl} onChooseRoom={() => ui.setPanel('rooms')} />
+            </div>
+          </DrawerContent>
+        </Drawer>
       )}
 
       <ResponsiveModal open={ui.panel === 'rooms'} onOpenChange={(open) => { if (!open) closeOverlay(); }}>
@@ -144,6 +157,7 @@ export function JukeboxShell(props: JukeboxShellProps) {
           <ResponsiveModalBody className="min-w-0 flex-1 overflow-y-auto p-0">
             <RoomPicker
               t={t} state={state} ctrl={ctrl} onOpenSettings={onOpenSettings}
+              onOpenAdmin={() => { closeOverlay(); onOpenAdmin(); }}
               initialRoom={pendingRoom} onInitialRoomHandled={clearPendingRoom}
             />
           </ResponsiveModalBody>
@@ -156,10 +170,10 @@ export function JukeboxShell(props: JukeboxShellProps) {
         t={t}
         state={state}
         ctrl={ctrl}
-        positionMs={positionMs}
         coverSrc={coverSrc}
+        muted={muted}
         onOpenArtist={openArtist}
-        onOpenSimilar={openArtist}
+        onOpenQueue={() => ui.setPanel('queue')}
       />
     </div>
   );

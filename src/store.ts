@@ -23,6 +23,8 @@ export interface YuzuPluginSettingsState {
   showMiniPlayer: boolean;
   volume: number;
   muted: boolean;
+  /** Local output calibration in milliseconds; positive values play ahead. */
+  playbackOffsetMs: number;
   /** Last picked search source; empty means "follow the first available provider". */
   searchProvider: string;
   /** Left playlist rail width in px. */
@@ -33,11 +35,16 @@ export interface YuzuPluginSettingsState {
 
 export const RAIL_WIDTH = { min: 200, max: 420, initial: 288 } as const;
 export const PANEL_WIDTH = { min: 280, max: 480, initial: 360 } as const;
+export const PLAYBACK_OFFSET_MS = { min: -2000, max: 2000, initial: 0 } as const;
 
-function clampWidth(value: unknown, range: { min: number; max: number; initial: number }): number {
+function clampRange(value: unknown, range: { min: number; max: number; initial: number }): number {
   const numeric = typeof value === 'number' ? value : Number(value);
   if (!Number.isFinite(numeric)) return range.initial;
   return Math.min(range.max, Math.max(range.min, Math.round(numeric)));
+}
+
+export function clampPlaybackOffsetMs(value: unknown): number {
+  return clampRange(value, PLAYBACK_OFFSET_MS);
 }
 
 function initialSettings(): YuzuPluginSettingsState {
@@ -54,6 +61,7 @@ function initialSettings(): YuzuPluginSettingsState {
     showMiniPlayer: true,
     volume: 0.85,
     muted: false,
+    playbackOffsetMs: PLAYBACK_OFFSET_MS.initial,
     searchProvider: '',
     railWidth: RAIL_WIDTH.initial,
     panelWidth: PANEL_WIDTH.initial,
@@ -78,8 +86,9 @@ export const yuzuStore = defineStore({
         customServers: sanitizeCustomServers(previous.customServers, serverUrl),
         formDrafts: sanitizeFormDrafts(previous.formDrafts ?? {}),
         searchProvider: typeof previous.searchProvider === 'string' ? previous.searchProvider.trim().slice(0, 64) : '',
-        railWidth: clampWidth(previous.railWidth, RAIL_WIDTH),
-        panelWidth: clampWidth(previous.panelWidth, PANEL_WIDTH),
+        playbackOffsetMs: clampPlaybackOffsetMs(previous.playbackOffsetMs),
+        railWidth: clampRange(previous.railWidth, RAIL_WIDTH),
+        panelWidth: clampRange(previous.panelWidth, PANEL_WIDTH),
       };
     },
   },
@@ -177,16 +186,20 @@ export const yuzuStore = defineStore({
     setMuted(state, muted: boolean) {
       state.set((prev) => ({ ...prev, muted }));
     },
+    setPlaybackOffsetMs(state, offsetMs: number) {
+      const next = clampPlaybackOffsetMs(offsetMs);
+      state.set((prev) => (prev.playbackOffsetMs === next ? prev : { ...prev, playbackOffsetMs: next }));
+    },
     setSearchProvider(state, searchProvider: string) {
       const next = searchProvider.trim().slice(0, 64);
       state.set((prev) => (prev.searchProvider === next ? prev : { ...prev, searchProvider: next }));
     },
     setRailWidth(state, width: number) {
-      const next = clampWidth(width, RAIL_WIDTH);
+      const next = clampRange(width, RAIL_WIDTH);
       state.set((prev) => (prev.railWidth === next ? prev : { ...prev, railWidth: next }));
     },
     setPanelWidth(state, width: number) {
-      const next = clampWidth(width, PANEL_WIDTH);
+      const next = clampRange(width, PANEL_WIDTH);
       state.set((prev) => (prev.panelWidth === next ? prev : { ...prev, panelWidth: next }));
     },
     resetSession(state) {

@@ -17,7 +17,7 @@ type VolumeControlProps = {
  * Volume slider plus the percent as an editable box. The typed text only takes effect on Enter; blur and Esc discard it, so neither the slider
  * nor the real volume moves while you are still typing.
  */
-export function VolumeControl({ value, onChange, label, disabled, className, sliderClassName = 'w-24' }: VolumeControlProps) {
+export function VolumeControl({ value, onChange, label, disabled, className, sliderClassName = 'flex-1' }: VolumeControlProps) {
   const percent = Math.round(value * 100);
   const [draft, setDraft] = useState<string | null>(null);
 
@@ -28,9 +28,10 @@ export function VolumeControl({ value, onChange, label, disabled, className, sli
   };
 
   return (
-    <div className={cn('flex items-center gap-2', className)}>
-      <div className={cn('flex items-center', sliderClassName ?? 'w-24 shrink-0')}>
+    <div className={cn('flex items-center gap-2.5', className)}>
+      <div className={cn('flex min-w-0 items-center', sliderClassName)}>
         <Slider
+          className="yuzu-progress-slider w-full"
           value={[percent]}
           max={100}
           step={1}
@@ -50,10 +51,13 @@ export function VolumeControl({ value, onChange, label, disabled, className, sli
         disabled={disabled}
         value={draft ?? String(percent)}
         onChange={(event) => setDraft(event.target.value)}
-        onBlur={() => setDraft(null)}
+        onBlur={() => {
+          if (draft !== null) commit(draft);
+        }}
         onKeyDown={(event) => {
           if (event.key === 'Enter') {
             commit(event.currentTarget.value);
+            event.currentTarget.blur();
           } else if (event.key === 'Escape') {
             setDraft(null);
           }

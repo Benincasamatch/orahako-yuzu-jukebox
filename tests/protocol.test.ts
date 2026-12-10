@@ -41,6 +41,52 @@ describe('ClockSync', () => {
     assert.equal(sync.offset, 50);
   });
 
+  it('smooths heartbeat offsets, rejects transient outliers, and re-anchors on sustained higher RTT', async () => {
+    let now = 0;
+    let serverTime = 1000;
+    const sync = new ClockSync(async (_type, data) => {
+      const { client_time } = data as { client_time: number };
+      return { client_time, server_time: serverTime };
+    }, () => now);
+
+    const initial = sync.sync(1);
+    now = 40;
+    await initial;
+    assert.equal(sync.offset, 980);
+
+    now = 1000;
+    serverTime = 2010;
+    const heartbeat = sync.sync(1);
+    now = 1020;
+    await heartbeat;
+    assert.equal(sync.offset, 985);
+
+    // Transient spike is rejected.
+    now = 2000;
+    serverTime = 12_000;
+    const spike1 = sync.sync(1);
+    now = 2500;
+    await spike1;
+    assert.equal(sync.offset, 985);
+
+    // Second consecutive higher-RTT sample still rejected.
+    now = 3000;
+    serverTime = 4100;
+    const spike2 = sync.sync(1);
+    now = 3200;
+    await spike2;
+    assert.equal(sync.offset, 985);
+
+    // Third consecutive sustained higher-RTT sample (e.g. Wi-Fi -> cellular) re-anchors.
+    now = 4000;
+    serverTime = 5100;
+    const cellular = sync.sync(1);
+    now = 4200;
+    await cellular;
+    // offset sample = 5100 + 100 - 4200 = 1000; smoothed = 985 + (1000 - 985) * 0.25 = 988.75
+    assert.equal(sync.offset, 988.75);
+  });
+
   it('computes expected playback position from playback snapshot', () => {
     const pos = shouldBePositionMs(
       {

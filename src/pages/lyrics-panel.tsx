@@ -71,7 +71,7 @@ export function LyricsPanel({ lines, activeIndex, emptyText, followText, large =
         onKeyDown={(event) => {
           if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) browse();
         }}
-        className={`yuzu-lyrics h-full overflow-y-auto overscroll-contain text-center ${large ? 'yuzu-lyrics-large' : ''}`}
+        className={`yuzu-lyrics h-full overflow-y-auto overscroll-contain text-center ${large ? 'yuzu-lyrics-large md:text-left' : ''}`}
       >
         <li aria-hidden className="h-[50%]" />
         {lines.map((line, index) => (

@@ -7,6 +7,11 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
   Empty,
   EmptyDescription,
   EmptyHeader,
@@ -24,10 +29,25 @@ import {
   Switch,
   Textarea,
 } from '@orahako/ui-primitives';
-import { ArrowLeft, BookOpen, ChevronDown, ChevronUp, Download, Heart, Pencil, Plus, RefreshCw, Shuffle, Trash2 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import {
+  ArrowLeft,
+  BookOpen,
+  ChevronDown,
+  ChevronUp,
+  Download,
+  Heart,
+  ImagePlus,
+  MoreHorizontal,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Shuffle,
+  Trash2,
+  Unlink,
+} from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
-import { formatDurationMs, resolveHttpUrl } from '../config';
+import { formatDurationMs, resolveHttpUrl, resolveTrackCoverUrl } from '../config';
 import { TrackRow } from '../components/track-row';
 import type { AccountPlaylist, PlaylistDetail, PlaylistInfo, SearchTrackItem } from '../protocol/types';
 import { EnqueueFab } from './enqueue-fab';
@@ -62,6 +82,7 @@ export function LibraryView(props: ViewProps) {
   const [importBind, setImportBind] = useState(false);
   const [importName, setImportName] = useState('');
   const [likedRefs, setLikedRefs] = useState<ReadonlySet<string>>(new Set());
+  const coverInputRef = useRef<HTMLInputElement | null>(null);
   const enqueue = useEnqueue({ ctrl, canAdd: Boolean(state.currentRoomId), onNeedRoom });
   const canManage = Boolean(state.identity?.roles.includes('media_admin'));
   const canCreate = canManage;
@@ -285,62 +306,108 @@ export function LibraryView(props: ViewProps) {
       );
     }
     const rows = detail.items.map((item) => item.track_ref);
+    const hasMoreActions = canEditMeta || (canManage && Boolean(detail.playlist.bound_provider));
     return (
-      <div className="flex min-w-0 flex-col gap-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <Button variant="ghost" size="sm" onClick={back}><ArrowLeft className="mr-1 h-4 w-4" />{t('shellBack')}</Button>
-        </div>
-        <div className="flex min-w-0 items-start gap-3">
-          {detail.playlist.cover_url && <img className="h-20 w-20 shrink-0 rounded-lg object-cover" src={resolveHttpUrl(state.serverUrl, detail.playlist.cover_url)} alt="" />}
-          <div className="min-w-0">
-            <h2 className="break-words text-lg font-semibold text-foreground">{detail.playlist.name}</h2>
-            <p className="break-words text-[13px] text-muted-foreground">{detail.playlist.description || t('libNoDescription')}</p>
-            <p className="text-[13px] text-muted-foreground">{t('libTrackCount', { count: detail.playlist.track_count })}</p>
-          </div>
-        </div>
-        {detail.playlist.bound_provider && <Badge variant="secondary" className="w-fit max-w-full whitespace-normal break-all">{t('libBoundProvider', { provider: detail.playlist.bound_provider })}</Badge>}
-        {detail.playlist.last_sync_error && <p className="break-words text-sm text-destructive">{detail.playlist.last_sync_error}</p>}
-        <div className="flex flex-wrap gap-2">
-          <Button size="sm" disabled={detail.playlist.track_count === 0 || busy} onClick={() => queueAll(false)}><Plus className="mr-1 h-4 w-4" />{t('libQueueAll')}</Button>
-          <Button variant="outline" size="sm" disabled={detail.playlist.track_count === 0 || busy} onClick={() => queueAll(true)}><Shuffle className="mr-1 h-4 w-4" />{t('libShuffle')}</Button>
-          <YuzuRadioPlayButton source={`playlist:${detail.playlist.id}`} state={state} ctrl={ctrl} t={t} onNeedRoom={onNeedRoom} disabled={detail.playlist.track_count === 0} />
-          {canEditMeta && <Button variant="outline" size="sm" onClick={openEdit}><Pencil className="mr-1 h-4 w-4" />{t('libEditPlaylist')}</Button>}
-          {canManage && detail.playlist.bound_provider && (
-            <Button variant="outline" size="sm" onClick={() => void perform(async () => { await ctrl.syncPlaylist(detail.playlist.id); await refreshDetail(detail.playlist.id, detail.items.length); setPlaylists(await ctrl.listPlaylists()); }, t('libSynced'))}>
-              <RefreshCw className="mr-1 h-4 w-4" />{t('libSync')}
-            </Button>
+      <div className="flex min-w-0 flex-col gap-4">
+        <div className="flex items-center justify-between gap-2">
+          <Button variant="ghost" size="sm" className="-ml-2" onClick={back}>
+            <ArrowLeft className="mr-1 h-4 w-4" />{t('shellBack')}
+          </Button>
+          {hasMoreActions && (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button variant="ghost" size="icon-sm" className="rounded-full" aria-label={t('libEditPlaylist')}>
+                  <MoreHorizontal className="h-4 w-4" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                {canEditMeta && (
+                  <DropdownMenuItem onSelect={openEdit}>
+                    <Pencil className="mr-2 h-4 w-4" />{t('libEditPlaylist')}
+                  </DropdownMenuItem>
+                )}
+                {canEditMeta && !detail.playlist.bound_provider && (
+                  <DropdownMenuItem onSelect={() => coverInputRef.current?.click()}>
+                    <ImagePlus className="mr-2 h-4 w-4" />{t('libUploadCover')}
+                  </DropdownMenuItem>
+                )}
+                {canEditMeta && !detail.playlist.bound_provider && detail.playlist.cover_url && (
+                  <DropdownMenuItem onSelect={() => void perform(async () => { await ctrl.clearPlaylistCover(detail.playlist.id); await refreshDetail(detail.playlist.id, detail.items.length); }, t('libCoverUpdated'))}>
+                    <Trash2 className="mr-2 h-4 w-4" />{t('libClearCover')}
+                  </DropdownMenuItem>
+                )}
+                {canManage && detail.playlist.bound_provider && (
+                  <DropdownMenuItem onSelect={() => void perform(async () => { await ctrl.syncPlaylist(detail.playlist.id); await refreshDetail(detail.playlist.id, detail.items.length); setPlaylists(await ctrl.listPlaylists()); }, t('libSynced'))}>
+                    <RefreshCw className="mr-2 h-4 w-4" />{t('libSync')}
+                  </DropdownMenuItem>
+                )}
+                {canEditMeta && detail.playlist.bound_provider && (
+                  <DropdownMenuItem onSelect={() => void perform(async () => { await ctrl.detachPlaylist(detail.playlist.id); await refreshDetail(detail.playlist.id, detail.items.length); setPlaylists(await ctrl.listPlaylists()); }, t('libDetached'))}>
+                    <Unlink className="mr-2 h-4 w-4" />{t('libDetach')}
+                  </DropdownMenuItem>
+                )}
+                {canEditMeta && (
+                  <>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem className="text-destructive focus:text-destructive" onSelect={() => setConfirmDelete(detail.playlist)}>
+                      <Trash2 className="mr-2 h-4 w-4" />{t('libDelete')}
+                    </DropdownMenuItem>
+                  </>
+                )}
+              </DropdownMenuContent>
+            </DropdownMenu>
           )}
-          {canEditMeta && detail.playlist.bound_provider && (
-            <Button variant="outline" size="sm" onClick={() => void perform(async () => { await ctrl.detachPlaylist(detail.playlist.id); await refreshDetail(detail.playlist.id, detail.items.length); setPlaylists(await ctrl.listPlaylists()); }, t('libDetached'))}>
-              {t('libDetach')}
-            </Button>
-          )}
-          {canEditMeta && <Button variant="destructive" size="sm" onClick={() => setConfirmDelete(detail.playlist)}><Trash2 className="mr-1 h-4 w-4" />{t('libDelete')}</Button>}
         </div>
+
+        {/* Hidden file input triggered from the overflow menu */}
         {canEditMeta && !detail.playlist.bound_provider && (
-          <div className="flex min-w-0 flex-col gap-2 rounded-xl bg-muted/40 p-3 sm:flex-row sm:items-center">
-            <label className="flex min-w-0 flex-1 flex-col gap-1 text-sm text-muted-foreground">
-              {t('libUploadCover')}
-              <Input
-                type="file"
-                accept="image/jpeg,image/png,image/webp"
-                className="min-w-0 max-w-full"
-                onChange={(event) => {
-                  const file = event.target.files?.[0];
-                  event.target.value = '';
-                  if (!file) return;
-                  if (file.size > 8 * 1024 * 1024) { toast.error(t('libCoverTooLarge')); return; }
-                  void perform(async () => { await ctrl.setPlaylistCover(detail.playlist.id, file); await refreshDetail(detail.playlist.id, detail.items.length); }, t('libCoverUpdated'));
-                }}
-              />
-            </label>
-            {detail.playlist.cover_url && (
-              <Button variant="outline" size="sm" className="shrink-0" onClick={() => void perform(async () => { await ctrl.clearPlaylistCover(detail.playlist.id); await refreshDetail(detail.playlist.id, detail.items.length); }, t('libCoverUpdated'))}>
-                {t('libClearCover')}
-              </Button>
-            )}
-          </div>
+          <input
+            ref={coverInputRef}
+            type="file"
+            accept="image/jpeg,image/png,image/webp"
+            className="hidden"
+            onChange={(event) => {
+              const file = event.target.files?.[0];
+              event.target.value = '';
+              if (!file) return;
+              if (file.size > 8 * 1024 * 1024) { toast.error(t('libCoverTooLarge')); return; }
+              void perform(async () => { await ctrl.setPlaylistCover(detail.playlist.id, file); await refreshDetail(detail.playlist.id, detail.items.length); }, t('libCoverUpdated'));
+            }}
+          />
         )}
+
+        {/* Playlist hero */}
+        <div className="flex min-w-0 items-center gap-4">
+          <div className="h-24 w-24 shrink-0 overflow-hidden rounded-2xl bg-muted shadow-md ring-1 ring-border/40 sm:h-28 sm:w-28">
+            {detail.playlist.cover_url
+              ? <img className="h-full w-full object-cover" src={resolveHttpUrl(state.serverUrl, detail.playlist.cover_url)} alt="" />
+              : <div className="flex h-full w-full items-center justify-center text-muted-foreground/70"><BookOpen className="h-8 w-8" /></div>}
+          </div>
+          <div className="min-w-0 flex-1">
+            <h2 className="break-words text-lg font-semibold leading-snug text-foreground sm:text-xl">{detail.playlist.name}</h2>
+            {detail.playlist.description && (
+              <p className="mt-1 line-clamp-2 break-words text-[13px] text-muted-foreground">{detail.playlist.description}</p>
+            )}
+            <p className="mt-1 text-xs text-muted-foreground">
+              {t('libTrackCount', { count: detail.playlist.track_count })}
+              {detail.playlist.bound_provider ? ` · ${detail.playlist.bound_provider}` : ''}
+            </p>
+          </div>
+        </div>
+
+        {detail.playlist.last_sync_error && <p className="break-words text-sm text-destructive">{detail.playlist.last_sync_error}</p>}
+
+        {/* Primary playback actions */}
+        <div className="flex flex-wrap items-center gap-2">
+          <Button size="sm" className="rounded-full px-4" disabled={detail.playlist.track_count === 0 || busy} onClick={() => queueAll(false)}>
+            <Plus className="mr-1.5 h-4 w-4" />{t('libQueueAll')}
+          </Button>
+          <Button variant="secondary" size="sm" className="rounded-full px-4" disabled={detail.playlist.track_count === 0 || busy} onClick={() => queueAll(true)}>
+            <Shuffle className="mr-1.5 h-4 w-4" />{t('libShuffle')}
+          </Button>
+          <YuzuRadioPlayButton source={`playlist:${detail.playlist.id}`} state={state} ctrl={ctrl} t={t} onNeedRoom={onNeedRoom} disabled={detail.playlist.track_count === 0} />
+        </div>
+
         {detail.items.length === 0 ? empty(t('libPlaylistEmpty'), t('libPlaylistEmptyHint')) : (
           <div
             role="listbox"
@@ -352,15 +419,17 @@ export function LibraryView(props: ViewProps) {
               }
               if (event.key === 'Escape') enqueue.clear();
             }}
-            className="overflow-hidden rounded-xl border border-border"
+            className="overflow-hidden rounded-2xl bg-card shadow-xs ring-1 ring-border/50"
           >
             {detail.items.map((item, index) => {
               const trackProvider = state.providers.find((provider) => item.track_ref.startsWith(`${provider.id}:`));
               const canLike = Boolean(trackProvider?.owned && trackProvider.capabilities?.account_write?.includes('like'));
+              const canReorder = canEditMeta && !detail.playlist.bound_provider;
               return (
                 <TrackRow
                   key={`${item.ord}:${item.track_ref}`}
                   index={item.ord}
+                  cover={resolveTrackCoverUrl(state.serverUrl, item.track_ref)}
                   title={item.title}
                   artist={item.artist}
                   durationMs={item.duration_ms}
@@ -368,50 +437,56 @@ export function LibraryView(props: ViewProps) {
                   onSelect={(event) => enqueue.onSelect(item.track_ref, event)}
                   onOpen={() => enqueue.enqueue(item.track_ref)}
                   onAdd={() => enqueue.enqueue(item.track_ref)}
-                  onLike={canLike ? () => likeTrack(item) : undefined}
-                  liked={likedRefs.has(item.track_ref)}
-                  labels={{ add: t('libQueueTrack'), like: t('libLiked') }}
+                  labels={{ add: t('libQueueTrack') }}
                   trailing={(
-                    <span className="flex items-center gap-0.5">
-                      {canEditMeta && !detail.playlist.bound_provider && (
-                        <>
-                          <Button
-                            variant="ghost"
-                            size="icon-sm"
-                            aria-label={t('libMoveUp')}
-                            title={t('libMoveUp')}
-                            disabled={index === 0}
-                            onClick={() => void perform(async () => { await ctrl.movePlaylistItem(detail.playlist.id, item.ord, detail.items[index - 1].ord); await refreshDetail(detail.playlist.id, detail.items.length); })}
-                          >
-                            <ChevronUp className="h-4 w-4" />
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="icon-sm"
-                            aria-label={t('libMoveDown')}
-                            title={t('libMoveDown')}
-                            disabled={index === detail.items.length - 1}
-                            onClick={() => void perform(async () => { await ctrl.movePlaylistItem(detail.playlist.id, item.ord, detail.items[index + 1].ord); await refreshDetail(detail.playlist.id, detail.items.length); })}
-                          >
-                            <ChevronDown className="h-4 w-4" />
-                          </Button>
-                        </>
-                      )}
-                      <Button variant="ghost" size="icon-sm" aria-label={t('libSaveToPlaylist')} title={t('libSaveToPlaylist')} onClick={() => setPickerTrack(item)}>
-                        <BookOpen className="h-4 w-4" />
-                      </Button>
-                      {canEditMeta && !detail.playlist.bound_provider && (
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild>
                         <Button
                           variant="ghost"
                           size="icon-sm"
-                          aria-label={t('libRemoveTrack')}
-                          title={t('libRemoveTrack')}
-                          onClick={() => void perform(async () => { await ctrl.removePlaylistItem(detail.playlist.id, item.ord); await refreshDetail(detail.playlist.id, detail.items.length - 1); setPlaylists(await ctrl.listPlaylists()); }, t('libRemoved'))}
+                          className="rounded-full"
+                          aria-label={t('libEditPlaylist')}
+                          onClick={(event) => event.stopPropagation()}
                         >
-                          <Trash2 className="h-4 w-4" />
+                          <MoreHorizontal className="h-4 w-4" />
                         </Button>
-                      )}
-                    </span>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end" onClick={(event) => event.stopPropagation()}>
+                        {canLike && (
+                          <DropdownMenuItem disabled={likedRefs.has(item.track_ref)} onSelect={() => likeTrack(item)}>
+                            <Heart className={`mr-2 h-4 w-4 ${likedRefs.has(item.track_ref) ? 'fill-current text-primary' : ''}`} />
+                            {likedRefs.has(item.track_ref) ? t('libLiked') : t('like')}
+                          </DropdownMenuItem>
+                        )}
+                        <DropdownMenuItem onSelect={() => setPickerTrack(item)}>
+                          <BookOpen className="mr-2 h-4 w-4" />{t('libSaveToPlaylist')}
+                        </DropdownMenuItem>
+                        {canReorder && (
+                          <>
+                            <DropdownMenuSeparator />
+                            <DropdownMenuItem
+                              disabled={index === 0}
+                              onSelect={() => void perform(async () => { await ctrl.movePlaylistItem(detail.playlist.id, item.ord, detail.items[index - 1].ord); await refreshDetail(detail.playlist.id, detail.items.length); })}
+                            >
+                              <ChevronUp className="mr-2 h-4 w-4" />{t('libMoveUp')}
+                            </DropdownMenuItem>
+                            <DropdownMenuItem
+                              disabled={index === detail.items.length - 1}
+                              onSelect={() => void perform(async () => { await ctrl.movePlaylistItem(detail.playlist.id, item.ord, detail.items[index + 1].ord); await refreshDetail(detail.playlist.id, detail.items.length); })}
+                            >
+                              <ChevronDown className="mr-2 h-4 w-4" />{t('libMoveDown')}
+                            </DropdownMenuItem>
+                            <DropdownMenuSeparator />
+                            <DropdownMenuItem
+                              className="text-destructive focus:text-destructive"
+                              onSelect={() => void perform(async () => { await ctrl.removePlaylistItem(detail.playlist.id, item.ord); await refreshDetail(detail.playlist.id, detail.items.length - 1); setPlaylists(await ctrl.listPlaylists()); }, t('libRemoved'))}
+                            >
+                              <Trash2 className="mr-2 h-4 w-4" />{t('libRemoveTrack')}
+                            </DropdownMenuItem>
+                          </>
+                        )}
+                      </DropdownMenuContent>
+                    </DropdownMenu>
                   )}
                 />
               );
@@ -462,7 +537,7 @@ export function LibraryView(props: ViewProps) {
                 </fieldset>
               </form>
             </ResponsiveModalBody>
-            <ResponsiveModalFooter drawerClassName="flex-col"><Button variant="outline" onClick={() => setModal(null)}>{t('cancel')}</Button><Button form="yuzu-library-editor" type="submit" disabled={busy || !modalReady}>{busy ? <Spinner className="h-4 w-4" /> : t('libEditPlaylist')}</Button></ResponsiveModalFooter>
+            <ResponsiveModalFooter><Button variant="outline" onClick={() => setModal(null)}>{t('cancel')}</Button><Button form="yuzu-library-editor" type="submit" disabled={busy || !modalReady}>{busy ? <Spinner className="h-4 w-4" /> : t('libEditPlaylist')}</Button></ResponsiveModalFooter>
           </ResponsiveModalContent>
         </ResponsiveModal>
 
@@ -530,38 +605,36 @@ export function LibraryView(props: ViewProps) {
   }
 
   return (
-    <div className="flex min-w-0 flex-col gap-3">
-      <div className="flex flex-wrap items-center gap-2">
-        {canCreate && <Button size="sm" onClick={openCreate}><Plus className="mr-1 h-4 w-4" />{t('libCreatePlaylist')}</Button>}
-        {canManage && <Button variant="outline" size="sm" onClick={openImport}><Download className="mr-1 h-4 w-4" />{t('libImportPlaylist')}</Button>}
-        <Button variant="ghost" size="sm" aria-label={t('libRefresh')} onClick={() => { setLoading(true); void ctrl.listPlaylists().then(setPlaylists).catch((error) => toast.error(errorText(error))).finally(() => setLoading(false)); }}>
-          <RefreshCw className="h-4 w-4" />
-        </Button>
-      </div>
+    <div className="flex min-w-0 flex-col gap-4">
+      {(canCreate || canManage) && (
+        <div className="flex flex-wrap items-center gap-2">
+          {canCreate && <Button size="sm" className="rounded-full" onClick={openCreate}><Plus className="mr-1 h-4 w-4" />{t('libCreatePlaylist')}</Button>}
+          {canManage && <Button variant="secondary" size="sm" className="rounded-full" onClick={openImport}><Download className="mr-1 h-4 w-4" />{t('libImportPlaylist')}</Button>}
+        </div>
+      )}
       {loading && playlists.length === 0 ? <Spinner className="mx-auto my-6 h-5 w-5" /> : playlists.length === 0 ? empty(t('libNoPlaylists'), t('libNoPlaylistsHint')) : (
-        <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-4">
+        <div className="grid grid-cols-2 gap-4 sm:grid-cols-[repeat(auto-fill,minmax(9.5rem,11.25rem))]">
           {playlists.map((playlist) => (
             <button
               key={playlist.id}
               type="button"
               onClick={() => navigate({ ...route, view: 'library', detail: { kind: 'playlist', id: playlist.id } })}
-              className="flex min-w-0 flex-col gap-2 rounded-xl border border-border bg-card p-2 text-left hover:bg-muted/40"
+              className="group flex min-w-0 flex-col gap-1.5 text-left"
             >
-              <div className="aspect-square w-full overflow-hidden rounded-lg bg-muted">
+              <div className="relative aspect-square w-full overflow-hidden rounded-xl bg-muted shadow-xs ring-1 ring-border/40">
                 {playlist.cover_url
-                  ? <img className="h-full w-full object-cover" src={resolveHttpUrl(state.serverUrl, playlist.cover_url)} alt="" />
-                  : <div className="flex h-full w-full items-center justify-center text-muted-foreground"><BookOpen className="h-6 w-6" /></div>}
+                  ? <img className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105" src={resolveHttpUrl(state.serverUrl, playlist.cover_url)} alt="" loading="lazy" />
+                  : <div className="flex h-full w-full items-center justify-center text-muted-foreground/70"><BookOpen className="h-7 w-7" /></div>}
+                {playlist.pinned && (
+                  <span className="absolute right-2 top-2 h-2 w-2 rounded-full bg-primary shadow-sm ring-2 ring-background" aria-hidden />
+                )}
               </div>
-              <div className="min-w-0">
-                <p className="flex min-w-0 items-center gap-1 break-words text-[14px] font-medium text-foreground">
-                  {playlist.pinned && <span className="text-primary">●</span>}
-                  <span className="min-w-0 break-words">{playlist.name}</span>
+              <div className="min-w-0 px-0.5">
+                <p className="truncate text-[13px] font-medium leading-snug text-foreground">{playlist.name}</p>
+                <p className="truncate text-[11px] text-muted-foreground">
+                  {t('libTrackCount', { count: playlist.track_count })}
+                  {playlist.bound_provider ? ` · ${playlist.bound_provider}` : ''}
                 </p>
-                <p className="break-words text-[12px] text-muted-foreground">{t('libTrackCount', { count: playlist.track_count })}</p>
-              </div>
-              <div className="flex flex-wrap gap-1">
-                {playlist.bound_provider && <Badge variant="secondary" className="max-w-full truncate">{playlist.bound_provider}</Badge>}
-                <Badge variant="outline">{playlist.created_by}</Badge>
               </div>
             </button>
           ))}
@@ -602,7 +675,7 @@ export function LibraryView(props: ViewProps) {
               </fieldset>
             </form>
           </ResponsiveModalBody>
-          <ResponsiveModalFooter drawerClassName="flex-col"><Button variant="outline" onClick={() => setModal(null)}>{t('cancel')}</Button><Button form="yuzu-library-editor" type="submit" disabled={busy || !modalReady}>{busy ? <Spinner className="h-4 w-4" /> : modal === 'create' ? t('libCreatePlaylist') : t('libImportPlaylist')}</Button></ResponsiveModalFooter>
+          <ResponsiveModalFooter><Button variant="outline" onClick={() => setModal(null)}>{t('cancel')}</Button><Button form="yuzu-library-editor" type="submit" disabled={busy || !modalReady}>{busy ? <Spinner className="h-4 w-4" /> : modal === 'create' ? t('libCreatePlaylist') : t('libImportPlaylist')}</Button></ResponsiveModalFooter>
         </ResponsiveModalContent>
       </ResponsiveModal>
     </div>

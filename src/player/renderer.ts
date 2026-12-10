@@ -18,6 +18,7 @@ export class AudioRenderer {
   private startTimer: ReturnType<typeof setTimeout> | null = null;
   private mediaFailed = false;
   private personalPaused = false;
+  private playbackOffsetMs = 0;
   private readonly onError: () => void;
   private readonly audio: HTMLAudioElement;
   private readonly clock: ClockSync;
@@ -60,8 +61,15 @@ export class AudioRenderer {
     this.audio.muted = muted;
   }
 
-  render(playback: Playback): void {
+  setPlaybackOffsetMs(offsetMs: number): void {
+    this.playbackOffsetMs = offsetMs;
+  }
+
+  render(playback: Playback, forceSync = false): void {
     this.cancelStartTimer();
+    if (forceSync) {
+      this.corrector.resetBaseline();
+    }
 
     const current = playback.current;
     const streamUrl = current?.stream_url
@@ -80,8 +88,11 @@ export class AudioRenderer {
       this.loadedStreamUrl = streamUrl;
     }
 
+    const calibrated = this.playbackOffsetMs === 0
+      ? playback
+      : { ...playback, position_ms: playback.position_ms + this.playbackOffsetMs };
     const initialIntents = this.corrector.onPlayback(
-      playback,
+      calibrated,
       this.clock.serverNow(),
     );
     this.playback = playback;
@@ -100,7 +111,7 @@ export class AudioRenderer {
       return;
     }
 
-    let needsInitialSeek = false;
+    let needsInitialSeek = forceSync;
     for (const intent of initialIntents) {
       if (intent.type === 'seek') {
         needsInitialSeek = true;
@@ -138,7 +149,7 @@ export class AudioRenderer {
 
             this.audio.currentTime = Math.max(
               0,
-              shouldBePositionMs(latest, this.clock.serverNow()) / 1_000,
+              this.targetPositionMs(latest) / 1_000,
             );
           };
           this.pendingReadyHandler = readyHandler;
@@ -150,7 +161,7 @@ export class AudioRenderer {
       }
     }
 
-    const shouldBeMs = shouldBePositionMs(playback, this.clock.serverNow());
+    const shouldBeMs = this.targetPositionMs(playback);
     if (shouldBeMs < 0) {
       if (!this.audio.paused) {
         this.audio.pause();
@@ -169,6 +180,9 @@ export class AudioRenderer {
     }
 
     if (streamUrl !== null && playback.playing && !this.personalPaused) {
+      if (!mediaChanged && forceSync && this.pendingReadyHandler === null) {
+        this.audio.currentTime = Math.max(0, shouldBeMs / 1_000);
+      }
       if (mediaChanged || this.audio.paused) {
         void this.audio.play().catch(() => {
           if (!this.disposed && !this.personalPaused) this.onAutoplayBlocked?.();
@@ -178,7 +192,9 @@ export class AudioRenderer {
       this.audio.pause();
     }
 
-    this.tick();
+    if (!forceSync) {
+      this.tick();
+    }
   }
 
   tick(): void {
@@ -226,7 +242,7 @@ export class AudioRenderer {
     if (!playback || !current || playback.playing === false) {
       return;
     }
-    const shouldBeMs = shouldBePositionMs(playback, this.clock.serverNow());
+    const shouldBeMs = this.targetPositionMs(playback);
     if (this.loadedTrackRef === current.track_ref && shouldBeMs >= 0) {
       this.audio.currentTime = Math.max(0, shouldBeMs / 1_000);
     }
@@ -246,7 +262,7 @@ export class AudioRenderer {
       return;
     }
 
-    const shouldBeMs = shouldBePositionMs(playback, this.clock.serverNow());
+    const shouldBeMs = this.targetPositionMs(playback);
     if (shouldBeMs < 0) {
       if (this.startTimer === null) {
         const expectedTrackRef = current.track_ref;
@@ -258,6 +274,7 @@ export class AudioRenderer {
       return;
     }
 
+    this.audio.currentTime = Math.max(0, shouldBeMs / 1_000);
     void this.audio.play().catch(() => {
       if (!this.disposed && !this.personalPaused) this.onAutoplayBlocked?.();
     });
@@ -276,6 +293,10 @@ export class AudioRenderer {
     this.loadedStreamUrl = null;
   }
 
+  private targetPositionMs(playback: Playback): number {
+    return shouldBePositionMs(playback, this.clock.serverNow()) + this.playbackOffsetMs;
+  }
+
   private startLeadPlayback(expectedTrackRef: string): void {
     this.startTimer = null;
     const playback = this.playback;
@@ -284,7 +305,7 @@ export class AudioRenderer {
       return;
     }
 
-    const shouldBeMs = shouldBePositionMs(playback, this.clock.serverNow());
+    const shouldBeMs = this.targetPositionMs(playback);
     if (shouldBeMs > LEAD_START_TOLERANCE_MS) {
       this.audio.currentTime = shouldBeMs / 1_000;
     }

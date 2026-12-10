@@ -2,9 +2,13 @@ import { YuzuError } from './types.ts';
 
 export type ClockRequest = (type: string, data?: unknown) => Promise<unknown>;
 
+const MAX_CONSECUTIVE_REJECTS = 3;
+
 /** Estimates server wall-clock time from the lowest-latency ping sample. */
 export class ClockSync {
   private offsetMs = 0;
+  private bestRttMs = Number.POSITIVE_INFINITY;
+  private consecutiveRejected = 0;
   private hasSynced = false;
   private readonly sendRequest: ClockRequest;
   private readonly now: () => number;
@@ -56,7 +60,30 @@ export class ClockSync {
       }
     }
 
-    this.offsetMs = bestOffset;
+    const isOutlier =
+      this.hasSynced &&
+      bestRtt > Math.max(this.bestRttMs * 2, this.bestRttMs + 50);
+
+    if (isOutlier) {
+      this.consecutiveRejected += 1;
+      if (this.consecutiveRejected < MAX_CONSECUTIVE_REJECTS) {
+        return;
+      }
+      // Sustained higher RTT (e.g. Wi-Fi -> cellular): re-anchor the RTT baseline.
+      this.bestRttMs = bestRtt;
+      this.consecutiveRejected = 0;
+    } else {
+      this.consecutiveRejected = 0;
+      this.bestRttMs = Number.isFinite(this.bestRttMs)
+        ? Math.min(bestRtt, this.bestRttMs) === bestRtt
+          ? bestRtt
+          : this.bestRttMs + (bestRtt - this.bestRttMs) * 0.1
+        : bestRtt;
+    }
+
+    this.offsetMs = this.hasSynced
+      ? this.offsetMs + (bestOffset - this.offsetMs) * 0.25
+      : bestOffset;
     this.hasSynced = true;
   }
 }

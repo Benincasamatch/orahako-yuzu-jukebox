@@ -582,6 +582,38 @@ describe('controller lifecycle', () => {
     test.controller.togglePersonalPause();
     await turn();
     assert.equal(test.controller.state.getSnapshot().personalPaused, false);
+
+    test.controller.setPlaybackOffsetMs(200);
+    assert.equal(test.store.source.getSnapshot().playbackOffsetMs, 200);
+    const calibrationSeek = calls.filter((call) => call.method === 'seekTo').at(-1);
+    assert.equal(calibrationSeek?.method, 'seekTo');
+    assert.equal(typeof calibrationSeek.arg, 'number');
+
+    // A missed next-track broadcast is recovered from REST when native playback ends.
+    const recovered = trackPlayback('recovered');
+    context.mock.method(test.api, 'getRoomPlayback', async () => recovered);
+    state.set({ ...state.getSnapshot(), status: 'ended' });
+    await turn();
+    assert.equal(test.controller.state.getSnapshot().playback?.current?.title, 'recovered');
+    assert.equal((calls.filter((call) => call.method === 'setTrack').at(-1)?.arg as MediaPlaybackTrackSpec).trackId, 'p:recovered');
+
+    // If a WS playback.changed arrives while REST recovery is in flight, no retry timer is scheduled.
+    let resolveInFlight: ((value: Playback) => void) | undefined;
+    let recoveryCalls = 0;
+    context.mock.method(test.api, 'getRoomPlayback', () => {
+      recoveryCalls += 1;
+      return new Promise<Playback>((resolve) => { resolveInFlight = resolve; });
+    });
+    const wsNext = trackPlayback('ws-arrived-first');
+    state.set({ ...state.getSnapshot(), status: 'playing' });
+    state.set({ ...state.getSnapshot(), status: 'ended' });
+    assert.equal(recoveryCalls, 1);
+    test.broadcast('playback.changed', wsNext);
+    resolveInFlight?.(wsNext);
+    await turn();
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    assert.equal(recoveryCalls, 1);
+
     for (const fn of interruptedListeners) fn();
     assert.equal(test.controller.state.getSnapshot().personalPaused, true);
 
