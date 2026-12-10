@@ -15,6 +15,16 @@
   z-index: 40;
 }
 
+@media (min-width: 768px) {
+  /* End the default shell's scroll area at the fixed dock. */
+  [data-shell-main]:has(~ [data-shell-dock] .yuzu-player-bar) {
+    max-height: calc(100dvh - var(--shell-bottom-inset, 0px));
+    min-height: 0;
+    overflow-y: auto;
+    padding-bottom: 0;
+  }
+}
+
 .yuzu-compact-bar {
   position: relative;
   display: flex;

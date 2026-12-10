@@ -26,6 +26,6 @@ npm run check
 
 - `npm run typecheck`：`tsc --noEmit`
 - `npm run test`：`node --test --experimental-strip-types tests/*.test.ts`
-- `npm run pack` 生成 `artifacts/community.yuzu-jukebox-1.2.2.zip`，可在 Orahako「我的 → 插件 → 安装 ZIP」直接侧载。
+- `npm run pack` 生成 `artifacts/community.yuzu-jukebox-1.2.3.zip`，可在 Orahako「我的 → 插件 → 安装 ZIP」直接侧载。
 
 架构及宿主边界见 [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md)。

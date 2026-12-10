@@ -1,6 +1,6 @@
 {
   "name": "orahako-yuzu-jukebox",
-  "version": "1.2.2",
+  "version": "1.2.3",
   "private": true,
   "type": "module",
   "description": "Orahako plugin for Yuzu Jukebox: live room display, collaborative queueing/remote control, overview widget, and synchronized audio playback.",
@@ -11,7 +11,7 @@
     "typecheck": "tsc --noEmit",
     "test": "node --test --experimental-strip-types tests/*.test.ts",
     "test:watch": "node --test --watch --experimental-strip-types tests/*.test.ts",
-    "pack": "orahako pack . artifacts/community.yuzu-jukebox-1.2.2.zip",
+    "pack": "orahako pack . artifacts/community.yuzu-jukebox-1.2.3.zip",
     "check": "npm run typecheck && npm run test && npm run pack"
   },
   "dependencies": {
