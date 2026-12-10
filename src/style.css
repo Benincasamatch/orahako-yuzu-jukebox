@@ -1,11 +1,16 @@
-/* Desktop bottom player: full-width strip docked below the resized shell chrome. */
+/* Desktop bottom player: full-width strip fixed to the viewport bottom.
+ * The plugin never patches host elements. While the bar is mounted it publishes two
+ * contract values on <html> — `data-yuzu-player-bar` and `--yuzu-player-bar-height` —
+ * so the host (or a theme) can reserve the strip inside its own layout. When nothing
+ * consumes them the bar simply overlays the bottom of the page; nothing else breaks.
+ */
 .yuzu-player-bar {
   display: none;
   position: fixed;
   inset-inline: 0;
   bottom: 0;
   z-index: 40;
-  height: calc(4.5rem + var(--safe-area-inset-bottom, 0px));
+  height: var(--yuzu-player-bar-height, calc(4.5rem + var(--safe-area-inset-bottom, 0px)));
   padding-bottom: var(--safe-area-inset-bottom, 0px);
   border-top: 1px solid var(--border);
   background: color-mix(in oklch, var(--card) 94%, transparent);
@@ -16,24 +21,6 @@
 @media (min-width: 768px) {
   .yuzu-player-bar {
     display: flex;
-  }
-
-  /* Dock both the sidebar and the main pane above the fixed bar so nothing renders underneath it. */
-  html[data-yuzu-player-bar] [data-slot="sidebar-wrapper"] {
-    height: calc(100dvh - 4.5rem - var(--safe-area-inset-bottom, 0px)) !important;
-    min-height: 0 !important;
-  }
-
-  html[data-yuzu-player-bar] [data-slot="sidebar-container"] {
-    height: calc(100dvh - 4.5rem - var(--safe-area-inset-bottom, 0px)) !important;
-    bottom: calc(4.5rem + var(--safe-area-inset-bottom, 0px)) !important;
-  }
-
-  html[data-yuzu-player-bar] [data-shell-main] {
-    height: calc(100dvh - 4.5rem - var(--safe-area-inset-bottom, 0px)) !important;
-    min-height: 0 !important;
-    overflow-y: auto !important;
-    overflow-x: clip !important;
   }
 }
 
@@ -105,7 +92,7 @@
   display: none;
   position: fixed;
   right: 0;
-  bottom: calc(4.5rem + var(--safe-area-inset-bottom, 0px));
+  bottom: var(--yuzu-player-bar-height, calc(4.5rem + var(--safe-area-inset-bottom, 0px)));
   z-index: 39;
   width: min(23rem, calc(100vw - 2rem));
   max-height: min(70vh, 40rem);

@@ -197,8 +197,10 @@ export class YuzuLibraryApi {
 
   async myHistory(limit = 50): Promise<HistoryEntry[]> {
     const query = new URLSearchParams({ requester: 'me', offset: '0', limit: String(limit) });
-    const raw = await this.request<{ history?: HistoryEntry[] | null }>('GET', `/api/v1/history?${query}`);
-    return raw.history ?? [];
+    const raw = await this.request<{ history: HistoryEntry[] | null }>('GET', `/api/v1/history?${query}`);
+    if (raw?.history === null) return [];
+    if (!Array.isArray(raw?.history)) throw new YuzuError('internal', 'Invalid history response from Yuzu server');
+    return raw.history;
   }
 
   async playlists(): Promise<PlaylistInfo[]> {

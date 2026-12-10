@@ -104,17 +104,27 @@ export function useDisplayPosition(
   return { positionMs, draft, setDraft };
 }
 
+const PLAYER_BAR_HEIGHT = 'calc(4.5rem + var(--safe-area-inset-bottom, 0px))';
+
 let activePlayerBars = 0;
 
-/** Reference-counts `data-yuzu-player-bar` across off-page and on-page bar transitions. */
+/**
+ * Reference-counts the root contract across off-page and on-page bar transitions.
+ * `data-yuzu-player-bar` and `--yuzu-player-bar-height` are published for the host or a
+ * theme to reserve the strip in its own layout; the plugin never patches host elements.
+ */
 function usePlayerBarRootAttribute() {
   useEffect(() => {
     const root = document.documentElement;
     activePlayerBars += 1;
     root.setAttribute('data-yuzu-player-bar', '');
+    root.style.setProperty('--yuzu-player-bar-height', PLAYER_BAR_HEIGHT);
     return () => {
       activePlayerBars = Math.max(0, activePlayerBars - 1);
-      if (activePlayerBars === 0) root.removeAttribute('data-yuzu-player-bar');
+      if (activePlayerBars === 0) {
+        root.removeAttribute('data-yuzu-player-bar');
+        root.style.removeProperty('--yuzu-player-bar-height');
+      }
     };
   }, []);
 }

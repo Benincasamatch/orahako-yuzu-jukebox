@@ -25,6 +25,27 @@ const response = (body: unknown, status = 200): HttpResponse => ({
 });
 const createApi = (http: Send) => new YuzuLibraryApi(http, () => 'https://music.102.yuna.team', () => 'session');
 
+test('recent plays use the current session across rooms and preserve server ordering', async () => {
+  const history = [track(2), track(1)].map((item) => ({ ...item, requested_by: 'me', started_at: 1, ended_at: 2, end_reason: 'finished' }));
+  const api = createApi(createHttp((request) => {
+    const url = new URL(request.url);
+    assert.equal(url.pathname, '/api/v1/history');
+    assert.deepEqual(Object.fromEntries(url.searchParams), { requester: 'me', offset: '0', limit: '10' });
+    assert.equal(request.headers?.authorization, 'Bearer session');
+    return response({ history });
+  }));
+  assert.deepEqual(await api.myHistory(10), history);
+});
+
+test('recent plays distinguish empty history from a malformed or failed response', async () => {
+  const read = (body: unknown, status = 200) => createApi(createHttp(() => response(body, status))).myHistory();
+  for (const history of [null, []]) assert.deepEqual(await read({ history }), []);
+  for (const body of [{}, { history: 'invalid' }, null]) {
+    await assert.rejects(read(body), /Invalid history response/);
+  }
+  await assert.rejects(read({ message: 'History unavailable' }, 503), /History unavailable/);
+});
+
 test('playlist pages and category/entity searches forward explicit offsets and limits', async () => {
   const urls: URL[] = [];
   const http = createHttp((incoming) => {

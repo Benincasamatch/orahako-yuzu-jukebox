@@ -1363,7 +1363,8 @@ export class YuzuController {
 
     this.clientUnsubscribers = [
       client.onStatusChange((connStatus) => {
-        this.patchState({ connStatus });
+        // A socket reports online before auth completes, including after reconnects.
+        this.patchState({ connStatus, identity: null });
         if (connStatus === 'reconnecting' || connStatus === 'offline') {
           this.pendingJoin?.snapshot.abort(new YuzuError('internal', this.translate('controllerJoinClosed')));
           this.queueSyncTask = null;

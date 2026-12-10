@@ -168,6 +168,32 @@ describe('controller lifecycle', () => {
     assert.equal(test.media.playbackState, 'paused');
   });
 
+  it('waits for authentication before exposing the identity on a reconnected socket', async (context) => {
+    context.mock.timers.enable({ apis: ['setTimeout'] });
+    const test = fixture(context);
+    await test.controller.connectAndJoin();
+    const identity = test.controller.state.getSnapshot().identity;
+    assert.ok(identity);
+
+    const auth = deferred<{ request: WireRequest; socket: TransportLike }>();
+    test.intercept((request, socket) => {
+      if (request.type !== 'auth') return false;
+      auth.resolve({ request, socket });
+      return true;
+    });
+    test.sockets[0]!.onclose?.();
+    context.mock.timers.tick(1000);
+    const { request, socket } = await auth.promise;
+    const pending = test.controller.state.getSnapshot();
+    assert.equal(pending.connStatus, 'online');
+    assert.equal(pending.identity, null);
+
+    test.reply(socket, request, { identity, session_token: 'renewed-token' });
+    await turn();
+    assert.deepEqual(test.controller.state.getSnapshot().identity, identity);
+    assert.equal(test.store.source.getSnapshot().sessionToken, 'renewed-token');
+  });
+
   it('applies hydrated autoListen=false before creating the playback renderer', async (context) => {
     const stored = deferred<string | null>();
     const area = { getItem: () => stored.promise, setItem: async () => {}, removeItem: async () => {} };
