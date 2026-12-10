@@ -2,6 +2,7 @@ import type { Translator } from '@orahako/sdk';
 import { Button } from '@orahako/ui-primitives';
 import { ListMusic, X } from 'lucide-react';
 import { useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import type { YuzuControllerActions, YuzuControllerState } from './controller';
 import type { YuzuDictionary } from './i18n';
 import { QueueList } from './shell/queue-list';
@@ -12,15 +13,13 @@ type QueueDrawerProps = {
   t: Translate;
   state: YuzuControllerState;
   ctrl: YuzuControllerActions;
+  floating: boolean;
   onClose: () => void;
-  onChooseRoom?: () => void;
+  onChooseRoom: () => void;
 };
 
-/**
- * Desktop queue drawer opened from the off-page player bar; reuses `QueueList` so on-page
- * and off-page queue views share the same drag-reorder, pointer-capture cleanup, and controls.
- */
-export function YuzuQueueDrawer({ t, state, ctrl, onClose, onChooseRoom }: QueueDrawerProps) {
+/** Desktop queue drawer shared by the page and the global player. */
+export function YuzuQueueDrawer({ t, state, ctrl, floating, onClose, onChooseRoom }: QueueDrawerProps) {
   const panelRef = useRef<HTMLDivElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
@@ -42,8 +41,10 @@ export function YuzuQueueDrawer({ t, state, ctrl, onClose, onChooseRoom }: Queue
     };
   }, [onClose]);
 
-  return (
-    <div ref={panelRef} className="yuzu-queue-drawer" role="region" aria-label={t('tabQueue')}>
+  if (typeof document === 'undefined') return null;
+
+  return createPortal(
+    <div ref={panelRef} className="yuzu-queue-drawer" data-floating={floating ? '' : undefined} role="region" aria-label={t('tabQueue')}>
       <header className="flex flex-none items-center gap-2 border-b border-border px-4 py-3">
         <ListMusic className="h-4 w-4 shrink-0 text-muted-foreground" />
         <p className="min-w-0 flex-1 truncate text-sm font-semibold text-foreground">{t('tabQueue')}</p>
@@ -66,7 +67,7 @@ export function YuzuQueueDrawer({ t, state, ctrl, onClose, onChooseRoom }: Queue
         t={t}
         state={state}
         ctrl={ctrl}
-        onChooseRoom={onChooseRoom ?? onClose}
+        onChooseRoom={onChooseRoom}
         scrollRef={scrollRef}
       />
 
@@ -75,6 +76,7 @@ export function YuzuQueueDrawer({ t, state, ctrl, onClose, onChooseRoom }: Queue
           {t('listenersCount', { count: state.listeners.length })}
         </footer>
       )}
-    </div>
+    </div>,
+    document.body,
   );
 }

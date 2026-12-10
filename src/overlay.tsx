@@ -13,6 +13,8 @@ import type { yuzuStore } from './store';
 export interface YuzuOverlayInject {
   hooks: {
     state: ObservableSource<YuzuControllerState>;
+    dockMounted: ObservableSource<boolean>;
+    hostFullscreen: ObservableSource<boolean>;
   };
   controller: YuzuControllerActions;
   onOpenPage: () => void;
@@ -40,12 +42,16 @@ export function YuzuMiniPlayerOverlay({
   t,
   useStore,
   useState: useControllerState,
+  useDockMounted,
+  useHostFullscreen,
   controller: ctrl,
   onOpenPage,
   onOpenFullscreen,
 }: YuzuOverlayProps) {
   const settings = useStore();
   const state = useControllerState();
+  const dockMounted = useDockMounted();
+  const hostFullscreen = useHostFullscreen();
   const isMobile = useIsMobile();
 
   const current = state.playback?.current ?? null;
@@ -53,7 +59,10 @@ export function YuzuMiniPlayerOverlay({
     !settings.showMiniPlayer ||
     !state.currentRoomId ||
     !current ||
-    state.isOnJukeboxPage
+    state.isOnJukeboxPage ||
+    state.fullscreenPlayerOpen ||
+    hostFullscreen ||
+    (!isMobile && dockMounted)
   ) {
     return null;
   }
@@ -85,6 +94,7 @@ export function YuzuMiniPlayerOverlay({
       coverSrc={coverSrc}
       volume={settings.volume}
       muted={settings.muted}
+      floating
     />
   );
 }
@@ -303,7 +313,7 @@ function MobileFloatingOrbPlayer({
     <div
       ref={containerRef}
       style={{
-        bottom: `calc(var(--mobile-bottom-nav-height, calc(4rem + var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)))) + ${bottomPx}px)`,
+        bottom: `calc(var(--shell-bottom-inset, var(--mobile-bottom-nav-height, calc(4rem + var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px))))) + ${bottomPx}px)`,
         left: side === 'left' ? `${EDGE_MARGIN_PX}px` : undefined,
         right: side === 'right' ? `${EDGE_MARGIN_PX}px` : undefined,
         willChange: dragging ? 'transform' : undefined,

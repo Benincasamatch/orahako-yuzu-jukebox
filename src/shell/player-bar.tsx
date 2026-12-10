@@ -23,11 +23,13 @@ import { YuzuQueueDrawer } from '../queue-drawer';
 import { Slider } from '../slider';
 import type { ViewProps } from '../views/props';
 import { VolumeControl } from '../volume-control';
-import type { RightPanel } from './use-shell';
+
+export type RightPanel = 'now-playing' | 'queue' | 'rooms';
 
 interface PlayerBarProps extends Pick<ViewProps, 't' | 'state' | 'ctrl'> {
   volume: number;
   muted: boolean;
+  floating: boolean;
   panel: RightPanel;
   onToggleQueue: () => void;
   onToggleRooms: () => void;
@@ -104,35 +106,7 @@ export function useDisplayPosition(
   return { positionMs, draft, setDraft };
 }
 
-const PLAYER_BAR_HEIGHT = 'calc(4.5rem + var(--safe-area-inset-bottom, 0px))';
-
-let activePlayerBars = 0;
-
-/**
- * Reference-counts the root contract across off-page and on-page bar transitions.
- * `data-yuzu-player-bar` and `--yuzu-player-bar-height` are published for the host or a
- * theme to reserve the strip in its own layout; the plugin never patches host elements.
- */
-function usePlayerBarRootAttribute() {
-  useEffect(() => {
-    const root = document.documentElement;
-    activePlayerBars += 1;
-    root.setAttribute('data-yuzu-player-bar', '');
-    root.style.setProperty('--yuzu-player-bar-height', PLAYER_BAR_HEIGHT);
-    return () => {
-      activePlayerBars = Math.max(0, activePlayerBars - 1);
-      if (activePlayerBars === 0) {
-        root.removeAttribute('data-yuzu-player-bar');
-        root.style.removeProperty('--yuzu-player-bar-height');
-      }
-    };
-  }, []);
-}
-
-/**
- * Desktop player bar: fixed to the viewport bottom and spanning the window.
- */
-export function PlayerBar({ t, state, ctrl, volume, muted, panel, onToggleQueue, onToggleRooms, onOpenFullscreen, onChooseRoom }: PlayerBarProps) {
+function PlayerBar({ t, state, ctrl, volume, muted, floating, panel, onToggleQueue, onToggleRooms, onOpenFullscreen, onChooseRoom }: PlayerBarProps) {
   const current = state.playback?.current ?? null;
   const coverSrc = resolveCurrentCoverUrl(state.serverUrl, current);
   const control = Boolean(state.capabilities.controller);
@@ -146,13 +120,11 @@ export function PlayerBar({ t, state, ctrl, volume, muted, panel, onToggleQueue,
   const displayed = Math.max(0, Math.min(draft ?? positionMs, durationMs));
   const perform = (operation: Promise<void>) => { void operation.catch((error) => toast.error(error instanceof Error ? error.message : String(error))); };
 
-  usePlayerBarRootAttribute();
-
   const queueCount = state.queue.length;
   const badge = queueCount > 99 ? '99+' : String(queueCount);
 
   return (
-    <div className="yuzu-player-bar" data-yuzu-shell-bar="">
+    <div className="yuzu-player-bar" data-yuzu-shell-bar="" data-floating={floating ? '' : undefined}>
       <div className="flex h-full w-full min-w-0 items-center gap-3 px-4">
         {!state.currentRoomId ? (
           <div className="flex min-w-0 flex-1 items-center gap-2.5">
@@ -258,7 +230,7 @@ export function PlayerBar({ t, state, ctrl, volume, muted, panel, onToggleQueue,
               <Button
                 variant={panel === 'queue' ? 'secondary' : 'ghost'}
                 size="icon-sm"
-                data-queue-toggle=""
+                data-yuzu-queue-toggle=""
                 onClick={onToggleQueue}
                 aria-label={t('shellQueue')}
                 aria-expanded={panel === 'queue'}
@@ -301,6 +273,7 @@ export function PlayerBar({ t, state, ctrl, volume, muted, panel, onToggleQueue,
 }
 
 interface CompactPlayerBarProps extends Pick<ViewProps, 't' | 'state' | 'ctrl'> {
+  floating: boolean;
   panel?: RightPanel;
   onToggleQueue?: () => void;
   onOpenPage?: () => void;
@@ -309,14 +282,11 @@ interface CompactPlayerBarProps extends Pick<ViewProps, 't' | 'state' | 'ctrl'> 
   positionMs?: number;
 }
 
-/**
- * Unified mobile floating mini-player bar shared by both on-page and off-page states
- * so navigating across Orahako pages never causes layout jumps.
- */
-export function CompactPlayerBar({
+function CompactPlayerBar({
   t,
   state,
   ctrl,
+  floating,
   panel,
   onToggleQueue,
   onOpenPage,
@@ -333,7 +303,7 @@ export function CompactPlayerBar({
   const queueCount = state.queue.length;
 
   return (
-    <div className="yuzu-compact-bar" data-yuzu-shell-compact="">
+    <div className="yuzu-compact-bar" data-yuzu-shell-compact="" data-floating={floating ? '' : undefined}>
       {/* Slim real-time progress bar along top edge */}
       {current && durationMs > 0 && (
         <div aria-hidden className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-muted/70">
@@ -413,9 +383,10 @@ export function CompactPlayerBar({
                 variant={panel === 'queue' ? 'secondary' : 'ghost'}
                 size="icon-sm"
                 className="relative rounded-full"
-                data-queue-toggle=""
+                data-yuzu-queue-toggle=""
                 onClick={onToggleQueue}
                 aria-label={t('shellQueue')}
+                aria-expanded={panel === 'queue'}
               >
                 <ListMusic className="h-4 w-4" />
                 {queueCount > 0 && (
@@ -444,10 +415,45 @@ export function CompactPlayerBar({
   );
 }
 
-/**
- * Off-page desktop player bar: full-width bottom strip when browsing outside the Jukebox page.
- */
-function YuzuDesktopPlayerBar({
+export function JukeboxPlayerBar({
+  t, state, ctrl, volume, muted, mobile, floating = false, panel, setPanel,
+}: Pick<ViewProps, 't' | 'state' | 'ctrl'> & {
+  volume: number;
+  muted: boolean;
+  mobile: boolean;
+  floating?: boolean;
+  panel: RightPanel;
+  setPanel: (next: RightPanel) => void;
+}) {
+  const closeQueue = useCallback(() => setPanel('now-playing'), [setPanel]);
+  const onToggleQueue = () => setPanel(panel === 'queue' ? 'now-playing' : 'queue');
+  const onChooseRoom = () => setPanel('rooms');
+  const onOpenFullscreen = () => ctrl.setFullscreenPlayerOpen(true);
+
+  if (mobile) {
+    return (
+      <CompactPlayerBar
+        t={t} state={state} ctrl={ctrl} floating={floating} panel={panel}
+        onToggleQueue={onToggleQueue} onChooseRoom={onChooseRoom} onOpenFullscreen={onOpenFullscreen}
+      />
+    );
+  }
+
+  return (
+    <>
+      <PlayerBar
+        t={t} state={state} ctrl={ctrl} volume={volume} muted={muted} floating={floating} panel={panel}
+        onToggleQueue={onToggleQueue} onChooseRoom={onChooseRoom} onOpenFullscreen={onOpenFullscreen}
+        onToggleRooms={() => setPanel(panel === 'rooms' ? 'now-playing' : 'rooms')}
+      />
+      {panel === 'queue' && (
+        <YuzuQueueDrawer t={t} state={state} ctrl={ctrl} floating={floating} onClose={closeQueue} onChooseRoom={onChooseRoom} />
+      )}
+    </>
+  );
+}
+/** Desktop bar when browsing outside the Jukebox page. */
+export function OffPagePlayerBar({
   t,
   state,
   ctrl,
@@ -457,14 +463,13 @@ function YuzuDesktopPlayerBar({
   coverSrc,
   volume,
   muted,
-}: PlayerBarSharedProps & { volume: number; muted: boolean }) {
+  floating = false,
+}: PlayerBarSharedProps & { volume: number; muted: boolean; floating?: boolean }) {
   const { positionMs, draft: seekDraft, setDraft: setSeekDraft } = useDisplayPosition(state, ctrl, current.entry_id);
   const [queueOpen, setQueueOpen] = useState(false);
   const closeQueue = useCallback(() => setQueueOpen(false), []);
   const durationMs = current.duration_ms ?? 0;
   const control = Boolean(state.capabilities.controller);
-
-  usePlayerBarRootAttribute();
 
   const displayedPosition = Math.max(0, Math.min(seekDraft ?? positionMs, durationMs));
   const perform = (operation: Promise<void>) => {
@@ -473,7 +478,7 @@ function YuzuDesktopPlayerBar({
 
   return (
     <>
-      <div className="yuzu-player-bar">
+      <div className="yuzu-player-bar" data-floating={floating ? '' : undefined}>
         <div className="flex h-full w-full min-w-0 items-center gap-4 px-4">
           <div className="flex min-w-0 flex-1 items-center gap-3">
             <button
@@ -625,9 +630,9 @@ function YuzuDesktopPlayerBar({
           </div>
         </div>
       </div>
-      {queueOpen && <YuzuQueueDrawer t={t} state={state} ctrl={ctrl} onClose={closeQueue} onChooseRoom={onOpenPage} />}
+      {queueOpen && (
+        <YuzuQueueDrawer t={t} state={state} ctrl={ctrl} floating={floating} onClose={closeQueue} onChooseRoom={onOpenPage} />
+      )}
     </>
   );
 }
-
-export { YuzuDesktopPlayerBar as OffPagePlayerBar };

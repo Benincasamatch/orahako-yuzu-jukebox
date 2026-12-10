@@ -1,6 +1,7 @@
 import {
   createObservableSource,
   definePlugin,
+  isRouteActive,
   PLUGIN_API_VERSION,
   validatePluginManifest,
   type ScopedPluginContext,
@@ -15,6 +16,8 @@ import { yuzuDictionary } from './i18n';
 import { YuzuMiniPlayerOverlay } from './overlay';
 import { YuzuJukeboxPage } from './pages/index';
 import { YuzuSettingsCategory } from './settings';
+import { YuzuPlayerDock } from './shell/dock';
+import type { RightPanel } from './shell/player-bar';
 import { yuzuStore } from './store';
 import { routeParams, type ShellRoute } from './shell/route';
 import './style.css';
@@ -70,14 +73,32 @@ export default definePlugin({
         throw error;
       }
     };
+    const panel = createObservableSource<RightPanel>('now-playing');
+    const setPanel = (next: RightPanel) => panel.set(next);
+    const dockMounted = createObservableSource(false);
+    const hostFullscreen = createObservableSource(false);
+    const onDockMount = () => {
+      dockMounted.set(true);
+      return () => dockMounted.set(false);
+    };
+
     ctx.effect(() => {
       const syncRoute = () => {
         const route = ctx.router.current.getSnapshot();
-        controller.setOnJukeboxPage(route.route === 'yuzu-jukebox' ||
-          (route.pluginId === manifest.id && route.pageId === 'index'));
+        const onJukeboxPage = isRouteActive(route, 'yuzu-jukebox', manifest.id);
+        hostFullscreen.set(ctx.ui.getSnapshot().pages.some((page) =>
+          page.fullscreen && isRouteActive(route, page.route ?? '', page.pluginId, page.id),
+        ));
+        if (!onJukeboxPage) setPanel('now-playing');
+        controller.setOnJukeboxPage(onJukeboxPage);
       };
       syncRoute();
-      return ctx.router.current.subscribe(syncRoute);
+      const stopRoute = ctx.router.current.subscribe(syncRoute);
+      const stopUi = ctx.ui.subscribe(syncRoute);
+      return () => {
+        stopRoute();
+        stopUi();
+      };
     });
 
     const ctrlActions: YuzuControllerActions = {
@@ -199,9 +220,8 @@ export default definePlugin({
     };
 
     const stateObservable = controller.getStateObservable();
-    const roomsOpenSignal = createObservableSource(0);
     const openRoomsPicker = () => {
-      roomsOpenSignal.set((n) => n + 1);
+      setPanel('rooms');
     };
     const openJukeboxPage = () => {
       ctx.router.push({ pluginId: manifest.id, pageId: 'index' });
@@ -242,8 +262,9 @@ export default definePlugin({
             onRefresh: () => controller.refreshRooms(),
           },
           inject: () => ({
-            hooks: { state: stateObservable, route: ctx.router.current, roomsOpenSignal },
+            hooks: { state: stateObservable, route: ctx.router.current, dockMounted, panel },
             controller: ctrlActions,
+            setPanel,
             onOpenAdmin: openAdminPage,
             onOpenSettings: openSettingsPage,
             navigate: (next: ShellRoute) => ctx.router.push({ pluginId: manifest.id, pageId: 'index', params: routeParams(next) }),
@@ -332,6 +353,28 @@ export default definePlugin({
     );
 
     ctx.effect(() =>
+      ctx.slots.inject('shell.dock', () =>
+        ctx.slots.register(
+          {
+            id: 'yuzu-jukebox-player-dock',
+            slot: 'shell.dock',
+            dictionary: yuzuDictionary,
+            store,
+            inject: () => ({
+              hooks: { state: stateObservable, panel },
+              controller: ctrlActions,
+              setPanel,
+              onDockMount,
+              onOpenPage: openJukeboxPage,
+              onOpenFullscreen: openFullscreenPlayer,
+            }),
+          },
+          YuzuPlayerDock,
+        ),
+      ),
+    );
+
+    ctx.effect(() =>
       ctx.slots.inject('shell.overlay', () =>
         ctx.slots.register(
           {
@@ -339,7 +382,7 @@ export default definePlugin({
             dictionary: yuzuDictionary,
             store,
             inject: () => ({
-              hooks: { state: stateObservable },
+              hooks: { state: stateObservable, dockMounted, hostFullscreen },
               controller: ctrlActions,
               onOpenPage: openJukeboxPage,
               onOpenFullscreen: openFullscreenPlayer,

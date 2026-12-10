@@ -1,6 +1,7 @@
 import type { DerivedComponentProps, ObservableSource, RouteLocation } from '@orahako/sdk';
 import type { YuzuControllerActions, YuzuControllerState } from '../controller';
 import type { YuzuDictionary } from '../i18n';
+import type { RightPanel } from '../shell/player-bar';
 import { parseShellRoute, type ShellRoute } from '../shell/route';
 import { JukeboxShell } from '../shell/view';
 import type { yuzuStore } from '../store';
@@ -9,9 +10,11 @@ export interface YuzuPageInject {
   hooks: {
     state: ObservableSource<YuzuControllerState>;
     route: ObservableSource<RouteLocation>;
-    roomsOpenSignal: ObservableSource<number>;
+    dockMounted: ObservableSource<boolean>;
+    panel: ObservableSource<RightPanel>;
   };
   controller: YuzuControllerActions;
+  setPanel: (next: RightPanel) => void;
   onOpenAdmin: () => void;
   onOpenSettings: () => void;
   navigate: (next: ShellRoute) => void;
@@ -27,15 +30,17 @@ export type YuzuPageProps = DerivedComponentProps<
   YuzuPageInject
 >;
 
-/** Route adapter; all on-page interaction belongs to JukeboxShell. */
+/** Bind the page to the same player and panel state as the dock. */
 export function YuzuJukeboxPage({
   t,
   useStore,
   actions: storeActions,
   useState: useControllerState,
   useRoute,
-  useRoomsOpenSignal,
+  useDockMounted,
+  usePanel,
   controller: ctrl,
+  setPanel,
   onOpenAdmin,
   onOpenSettings,
   navigate,
@@ -45,7 +50,8 @@ export function YuzuJukeboxPage({
   const settings = useStore();
   const state = useControllerState();
   const route = parseShellRoute(useRoute().params);
-  const roomsOpenTick = useRoomsOpenSignal();
+  const dockMounted = useDockMounted();
+  const panel = usePanel();
 
   return (
     <JukeboxShell
@@ -60,11 +66,11 @@ export function YuzuJukeboxPage({
       onOpenSettings={onOpenSettings}
       volume={settings.volume}
       muted={settings.muted}
-      setVolume={ctrl.setVolume}
-      setMuted={ctrl.setMuted}
       searchProvider={settings.searchProvider}
       setSearchProvider={storeActions.setSearchProvider}
-      roomsOpenTick={roomsOpenTick}
+      dockMounted={dockMounted}
+      panel={panel}
+      setPanel={setPanel}
     />
   );
 }

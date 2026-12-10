@@ -25,6 +25,7 @@ export interface OverviewService {
 
 declare module '@orahako/sdk' {
   interface SlotMap {
+    'shell.dock': { kind: 'list'; owner: Record<string, never> };
     'shell.header.actions': { kind: 'list'; owner: Record<string, never> };
     'shell.overlay': { kind: 'list'; owner: Record<string, never> };
   }

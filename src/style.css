@@ -1,40 +1,25 @@
-/* Desktop bottom player: full-width strip fixed to the viewport bottom.
- * The plugin never patches host elements. While the bar is mounted it publishes two
- * contract values on <html> — `data-yuzu-player-bar` and `--yuzu-player-bar-height` —
- * so the host (or a theme) can reserve the strip inside its own layout. When nothing
- * consumes them the bar simply overlays the bottom of the page; nothing else breaks.
- */
 .yuzu-player-bar {
-  display: none;
-  position: fixed;
-  inset-inline: 0;
-  bottom: 0;
-  z-index: 40;
-  height: var(--yuzu-player-bar-height, calc(4.5rem + var(--safe-area-inset-bottom, 0px)));
-  padding-bottom: var(--safe-area-inset-bottom, 0px);
+  display: flex;
+  height: calc(4.5rem + var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)));
+  padding-bottom: var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px));
   border-top: 1px solid var(--border);
   background: color-mix(in oklch, var(--card) 94%, transparent);
   box-shadow: 0 -12px 28px -22px rgb(0 0 0 / 0.45);
   backdrop-filter: blur(14px) saturate(1.15);
 }
 
-@media (min-width: 768px) {
-  .yuzu-player-bar {
-    display: flex;
-  }
+.yuzu-player-bar[data-floating] {
+  position: fixed;
+  inset-inline: 0;
+  bottom: 0;
+  z-index: 40;
 }
 
-/* Unified mobile mini-player pill anchored directly above the host bottom navigation.
- * Note: `--mobile-bottom-nav-height` already includes `--safe-area-inset-bottom`, so the
- * fallback matches the host shell formula to prevent any vertical jump across tab-count changes.
- */
 .yuzu-compact-bar {
-  position: fixed;
-  inset-inline: 0.75rem;
-  bottom: calc(var(--mobile-bottom-nav-height, calc(4rem + var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)))) + 0.5rem);
-  z-index: 40;
+  position: relative;
   display: flex;
   min-height: 3.5rem;
+  margin: 0 0.75rem 0.5rem;
   align-items: center;
   gap: 0.625rem;
   overflow: hidden;
@@ -45,6 +30,14 @@
   box-shadow: 0 10px 28px -16px rgb(0 0 0 / 0.5);
   backdrop-filter: blur(8px);
   animation: yuzu-bar-enter 200ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.yuzu-compact-bar[data-floating] {
+  position: fixed;
+  inset-inline: 0.75rem;
+  bottom: calc(var(--mobile-bottom-nav-height, calc(4rem + var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)))) + 0.5rem);
+  z-index: 40;
+  margin: 0;
 }
 
 @keyframes yuzu-bar-enter {
@@ -74,14 +67,20 @@
 }
 
 .yuzu-enqueue-fab {
-  bottom: calc(var(--mobile-bottom-nav-height, calc(4rem + var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)))) + 4.75rem);
+  bottom: calc(var(--shell-bottom-inset, var(--mobile-bottom-nav-height, calc(4rem + var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px))))) + 0.75rem);
+}
+
+@media (max-width: 767px) {
+  [data-yuzu-floating-bar] {
+    padding-bottom: calc(var(--mobile-bottom-nav-height, calc(4rem + var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)))) + 4.75rem);
+  }
+
+  [data-yuzu-floating-bar] .yuzu-enqueue-fab {
+    bottom: calc(var(--mobile-bottom-nav-height, calc(4rem + var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)))) + 4.75rem);
+  }
 }
 
 @media (min-width: 768px) {
-  .yuzu-compact-bar {
-    display: none;
-  }
-
   .yuzu-enqueue-fab {
     bottom: 0.75rem;
   }
@@ -92,7 +91,7 @@
   display: none;
   position: fixed;
   right: 0;
-  bottom: var(--yuzu-player-bar-height, calc(4.5rem + var(--safe-area-inset-bottom, 0px)));
+  bottom: var(--shell-bottom-inset, calc(4.5rem + var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px))));
   z-index: 39;
   width: min(23rem, calc(100vw - 2rem));
   max-height: min(70vh, 40rem);
@@ -105,6 +104,10 @@
   background: var(--card);
   box-shadow: -18px 0 40px -28px rgb(0 0 0 / 0.5);
   animation: yuzu-queue-drawer-in 160ms ease-out;
+}
+
+.yuzu-queue-drawer[data-floating] {
+  bottom: calc(4.5rem + var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)));
 }
 
 @media (min-width: 768px) {
