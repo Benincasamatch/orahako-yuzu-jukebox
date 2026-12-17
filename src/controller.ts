@@ -50,6 +50,11 @@ import type {
   IntegrationScopeBindingInfo,
   IntegrationSubjectLinkInfo,
   LocalMediaInfo,
+  LyricsChanged,
+  LyricsMappingsResponse,
+  LyricsMeta,
+  LyricsResponse,
+  LyricsSearchResponse,
   PlayerCredentialResult,
   PlayerInfo,
   PlaylistDetail,
@@ -99,6 +104,9 @@ export interface YuzuControllerState {
   radioCatalog: RadioCatalogItem[];
   lyrics: LyricLine[];
   lyricsTrackRef: string;
+  lyricsMeta: LyricsMeta | null;
+  lyricsLoading: boolean;
+  lyricsRaw: { lrc: string; tlrc: string } | null;
   personalPaused: boolean;
   autoplayBlocked: boolean;
   isOnJukeboxPage: boolean;
@@ -124,6 +132,9 @@ const INITIAL_STATE: YuzuControllerState = {
   radioCatalog: [],
   lyrics: [],
   lyricsTrackRef: '',
+  lyricsMeta: null,
+  lyricsLoading: false,
+  lyricsRaw: null,
   personalPaused: true,
   autoplayBlocked: false,
   isOnJukeboxPage: false,
@@ -256,6 +267,14 @@ export interface YuzuControllerActions {
   clearError(): void;
   getDisplayPositionMs(): number;
   getActiveLyricIndex(): number;
+  getTrackLyrics(trackRef: string): Promise<LyricsResponse>;
+  searchLyrics(params?: { q?: string; trackRef?: string; provider?: string; limit?: number }): Promise<LyricsSearchResponse>;
+  bindLyrics(trackRef: string, matchedTrackRef: string, offsetMs?: number): Promise<LyricsResponse>;
+  setCustomLyrics(trackRef: string, lrc: string, tlrc?: string, offsetMs?: number): Promise<LyricsResponse>;
+  markNoLyrics(trackRef: string): Promise<LyricsResponse>;
+  setLyricsOffset(trackRef: string, offsetMs: number): Promise<LyricsResponse>;
+  resetLyrics(trackRef: string, rematch?: boolean): Promise<LyricsResponse | null>;
+  listLyricsMappings(params?: { q?: string; mode?: string; limit?: number; offset?: number }): Promise<LyricsMappingsResponse>;
 }
 
 export class YuzuController {
@@ -284,6 +303,7 @@ export class YuzuController {
   private disposed = false;
   private readonly translate: (key: ControllerMessageKey) => string;
   private authSequence = 0;
+  private lyricsSequence = 0;
   private queueSyncTask: Promise<unknown> | null = null;
   private playbackRecoveryTask: Promise<void> | null = null;
   private playbackRecoveryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -511,6 +531,7 @@ export class YuzuController {
       this.syncTimer = null;
     }
     this.joinedRoomId = '';
+    this.lyricsSequence += 1;
     this.cancelPlaybackRecovery();
     this.teardownClient();
     this.queueReplica.reset();
@@ -531,6 +552,9 @@ export class YuzuController {
       radio: null,
       lyrics: [],
       lyricsTrackRef: '',
+      lyricsMeta: null,
+      lyricsLoading: false,
+      lyricsRaw: null,
       autoplayBlocked: false,
     });
   }
@@ -671,12 +695,27 @@ export class YuzuController {
   }
 
   private clearRoomState(): void {
+    this.lyricsSequence += 1;
     this.cancelPlaybackRecovery();
     this.queueSyncTask = null;
     this.queueReplica.reset();
     this.renderer?.render({ current: null, position_ms: 0, updated_at: Date.now(), playing: false, rate: 1 });
     this.nativeRenderer?.render({ current: null, position_ms: 0, updated_at: Date.now(), playing: false, rate: 1 });
-    this.patchState({ currentRoomId: '', currentRoomName: '', capabilities: {}, playback: null, queue: [], queueReady: false, listeners: [], radio: null, lyrics: [], lyricsTrackRef: '' });
+    this.patchState({
+      currentRoomId: '',
+      currentRoomName: '',
+      capabilities: {},
+      playback: null,
+      queue: [],
+      queueReady: false,
+      listeners: [],
+      radio: null,
+      lyrics: [],
+      lyricsTrackRef: '',
+      lyricsMeta: null,
+      lyricsLoading: false,
+      lyricsRaw: null,
+    });
   }
 
   async getOidcConfig(): Promise<OidcConfig | null> {
@@ -1291,6 +1330,85 @@ export class YuzuController {
     return activeLineIndex(lyrics, this.getDisplayPositionMs());
   }
 
+  async getTrackLyrics(trackRef: string): Promise<LyricsResponse> {
+    const token = this.store.source.getSnapshot().sessionToken || undefined;
+    return this.api.getLyrics(trackRef, token);
+  }
+
+  async searchLyrics(params: {
+    q?: string;
+    trackRef?: string;
+    provider?: string;
+    limit?: number;
+  } = {}): Promise<LyricsSearchResponse> {
+    return this.libraryApi.searchLyrics(params);
+  }
+
+  async bindLyrics(trackRef: string, matchedTrackRef: string, offsetMs = 0): Promise<LyricsResponse> {
+    const res = await this.libraryApi.updateLyrics({
+      track_ref: trackRef,
+      mode: 'manual',
+      matched_track_ref: matchedTrackRef,
+      offset_ms: offsetMs,
+    });
+    this.syncUpdatedCurrentLyrics(trackRef, res);
+    return res;
+  }
+
+  async setCustomLyrics(trackRef: string, lrc: string, tlrc = '', offsetMs = 0): Promise<LyricsResponse> {
+    const res = await this.libraryApi.updateLyrics({
+      track_ref: trackRef,
+      mode: 'custom',
+      lrc,
+      ...(tlrc ? { tlrc } : {}),
+      offset_ms: offsetMs,
+    });
+    this.syncUpdatedCurrentLyrics(trackRef, res);
+    return res;
+  }
+
+  async markNoLyrics(trackRef: string): Promise<LyricsResponse> {
+    const res = await this.libraryApi.updateLyrics({
+      track_ref: trackRef,
+      mode: 'none',
+    });
+    this.syncUpdatedCurrentLyrics(trackRef, res);
+    return res;
+  }
+
+  async setLyricsOffset(trackRef: string, offsetMs: number): Promise<LyricsResponse> {
+    const res = await this.libraryApi.updateLyrics({
+      track_ref: trackRef,
+      mode: 'offset',
+      offset_ms: offsetMs,
+    });
+    this.syncUpdatedCurrentLyrics(trackRef, res);
+    return res;
+  }
+
+  async resetLyrics(trackRef: string, rematch = false): Promise<LyricsResponse | null> {
+    const res = await this.libraryApi.deleteLyrics(trackRef, rematch);
+    if (this.state.getSnapshot().lyricsTrackRef === trackRef) {
+      if (rematch && res) {
+        this.syncUpdatedCurrentLyrics(trackRef, res);
+      } else if (!rematch) {
+        this.lyricsSequence += 1;
+        this.patchState({ lyrics: [], lyricsMeta: null, lyricsRaw: null, lyricsLoading: false });
+        this.nativeRenderer?.setLyrics(trackRef, []);
+      }
+    }
+    return res;
+  }
+
+  async listLyricsMappings(params: {
+    q?: string;
+    mode?: string;
+    limit?: number;
+    offset?: number;
+  } = {}): Promise<LyricsMappingsResponse> {
+    return this.libraryApi.listLyricsMappings(params);
+  }
+
   dispose(): void {
     if (this.disposed) return;
     this.disconnect();
@@ -1384,6 +1502,20 @@ export class YuzuController {
       }),
       client.onBroadcast('radio.changed', (data: { radio: RadioState | null }) => {
         this.handleRoomSnapshot(client, { type: 'radio.changed', data });
+      }),
+      client.onBroadcast('lyrics.changed', (data: LyricsChanged) => {
+        if (client !== this.client || this.disposed || this.pendingJoin || !this.joinedRoomId) return;
+        const current = this.state.getSnapshot();
+        if (!data?.track_ref || data.track_ref !== current.lyricsTrackRef) return;
+        if (
+          typeof data.updated_at === 'number' &&
+          data.updated_at > 0 &&
+          typeof current.lyricsMeta?.updated_at === 'number' &&
+          data.updated_at <= current.lyricsMeta.updated_at
+        ) {
+          return;
+        }
+        this.fetchCurrentLyrics(data.track_ref, { preserveCurrent: true });
       }),
       client.onBroadcast('error', (data: { code?: string; message?: string }) => {
         if (client !== this.client || this.disposed) return;
@@ -1583,29 +1715,79 @@ export class YuzuController {
     const trackRef = playback.current?.track_ref ?? '';
     if (!trackRef) {
       if (this.state.getSnapshot().lyricsTrackRef !== '') {
-        this.patchState({ lyrics: [], lyricsTrackRef: '' });
+        this.lyricsSequence += 1;
+        this.patchState({ lyrics: [], lyricsTrackRef: '', lyricsMeta: null, lyricsRaw: null, lyricsLoading: false });
       }
       return;
     }
     if (trackRef !== this.state.getSnapshot().lyricsTrackRef) {
-      this.patchState({ lyrics: [], lyricsTrackRef: trackRef });
-      const token = this.store.source.getSnapshot().sessionToken || undefined;
-      const clientAtRequest = this.client;
-      void this.api
-        .getLyrics(trackRef, token)
-        .then((res) => {
-          if (clientAtRequest !== this.client || this.disposed || this.state.getSnapshot().lyricsTrackRef !== trackRef) return;
-          const lines = res.lrc ? parseLrc(res.lrc, res.tlrc) : [];
-          this.patchState({ lyrics: lines });
-          this.nativeRenderer?.setLyrics(trackRef, lines);
-        })
-        .catch(() => {
-          if (clientAtRequest === this.client && !this.disposed && this.state.getSnapshot().lyricsTrackRef === trackRef) {
-            this.patchState({ lyrics: [] });
-            this.nativeRenderer?.setLyrics(trackRef, []);
-          }
-        });
+      this.fetchCurrentLyrics(trackRef, { preserveCurrent: false });
     }
+  }
+
+  private syncUpdatedCurrentLyrics(trackRef: string, res: LyricsResponse): void {
+    if (this.disposed || this.state.getSnapshot().lyricsTrackRef !== trackRef) return;
+    this.lyricsSequence += 1;
+    this.applyCurrentLyricsResponse(trackRef, res);
+  }
+
+  private applyCurrentLyricsResponse(trackRef: string, res: LyricsResponse): void {
+    if (this.disposed || this.state.getSnapshot().lyricsTrackRef !== trackRef) return;
+    const hasLrc = res.type !== 'none' && typeof res.lrc === 'string' && res.lrc.trim().length > 0;
+    const lines = hasLrc ? parseLrc(res.lrc!, res.tlrc) : [];
+    const lyricsRaw = hasLrc ? { lrc: res.lrc!, tlrc: res.tlrc ?? '' } : null;
+    this.patchState({
+      lyrics: lines,
+      lyricsMeta: res.meta ?? null,
+      lyricsRaw,
+      lyricsLoading: false,
+    });
+    this.nativeRenderer?.setLyrics(trackRef, lines);
+  }
+
+  private fetchCurrentLyrics(trackRef: string, options: { preserveCurrent?: boolean } = {}): void {
+    const seq = ++this.lyricsSequence;
+    const preserve = Boolean(options.preserveCurrent);
+    if (!preserve) {
+      this.patchState({
+        lyrics: [],
+        lyricsTrackRef: trackRef,
+        lyricsMeta: null,
+        lyricsRaw: null,
+        lyricsLoading: true,
+      });
+    }
+    const token = this.store.source.getSnapshot().sessionToken || undefined;
+    const clientAtRequest = this.client;
+    void this.api
+      .getLyrics(trackRef, token)
+      .then((res) => {
+        if (
+          seq !== this.lyricsSequence ||
+          clientAtRequest !== this.client ||
+          this.disposed ||
+          this.state.getSnapshot().lyricsTrackRef !== trackRef
+        ) {
+          return;
+        }
+        this.applyCurrentLyricsResponse(trackRef, res);
+      })
+      .catch(() => {
+        if (
+          seq !== this.lyricsSequence ||
+          clientAtRequest !== this.client ||
+          this.disposed ||
+          this.state.getSnapshot().lyricsTrackRef !== trackRef
+        ) {
+          return;
+        }
+        if (preserve) {
+          this.patchState({ lyricsLoading: false });
+        } else {
+          this.patchState({ lyrics: [], lyricsMeta: null, lyricsRaw: null, lyricsLoading: false });
+          this.nativeRenderer?.setLyrics(trackRef, []);
+        }
+      });
   }
 
   private requireRoomClient(): YuzuClient {

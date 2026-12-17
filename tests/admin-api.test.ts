@@ -132,3 +132,100 @@ test('admin room updates and deletes use direct PATCH/DELETE requests', async ()
   ]);
   assert.deepEqual(JSON.parse(String(seen[0]?.body)), { name: 'New' });
 });
+
+test('lyrics API supports search, manual/custom/none/offset updates, delete/rematch, and admin mappings', async () => {
+  const seen: Array<{ method: string; path: string; search: string; body?: unknown }> = [];
+  const http = createHttp((incoming) => {
+    const parsedUrl = new URL(incoming.url);
+    seen.push({
+      method: incoming.method,
+      path: parsedUrl.pathname,
+      search: parsedUrl.search,
+      body: incoming.body ? JSON.parse(String(incoming.body)) : undefined,
+    });
+    if (parsedUrl.pathname === '/api/v1/lyrics/search') {
+      return reply({
+        query: '海阔天空 Beyond',
+        providers: ['ncm', 'qq'],
+        candidates: [
+          {
+            track_ref: 'ncm:347230',
+            provider: 'ncm',
+            title: '海阔天空',
+            artist: 'Beyond',
+            duration_ms: 326_000,
+            cover_url: '/api/v1/cover/ncm:347230',
+          },
+        ],
+      });
+    }
+    if (parsedUrl.pathname === '/api/v1/lyrics/mappings') {
+      return reply({
+        mappings: [
+          {
+            source_track_ref: 'bili:BV1xx',
+            source_title: 'BV Title',
+            source_artist: 'UP',
+            mode: 'manual',
+            matched_track_ref: 'ncm:347230',
+            matched_provider: 'ncm',
+            matched_title: '海阔天空',
+            matched_artist: 'Beyond',
+            has_tlrc: false,
+            offset_ms: -500,
+            updated_at: 1_730_000_000_000,
+          },
+        ],
+        total: 1,
+        limit: 20,
+        offset: 0,
+      });
+    }
+    if (incoming.method === 'DELETE' && parsedUrl.pathname === '/api/v1/lyrics') {
+      if (parsedUrl.searchParams.get('rematch') === 'true') {
+        return reply({
+          type: 'lrc',
+          lrc: '[00:01.00]rematched',
+          meta: { source: 'auto', editable: true, offset_ms: 0 },
+        });
+      }
+      return reply({ ok: true, track_ref: 'bili:BV1xx' });
+    }
+    return reply({
+      type: 'lrc',
+      lrc: '[00:01.00]updated',
+      meta: { source: 'manual', editable: true, offset_ms: 0 },
+    });
+  });
+
+  const api = new YuzuLibraryApi(http, baseUrl, () => 'session');
+  const search = await api.searchLyrics({ trackRef: 'bili:BV1xx', provider: 'ncm', limit: 15 });
+  assert.equal(search.query, '海阔天空 Beyond');
+  assert.deepEqual(search.providers, ['ncm', 'qq']);
+  assert.equal(search.candidates[0]?.track_ref, 'ncm:347230');
+
+  await api.updateLyrics({ track_ref: 'bili:BV1xx', mode: 'manual', matched_track_ref: 'ncm:347230', offset_ms: 0 });
+  await api.updateLyrics({ track_ref: 'bili:BV1xx', mode: 'offset', offset_ms: 0 });
+  await api.updateLyrics({ track_ref: 'bili:BV1xx', mode: 'none' });
+  await api.updateLyrics({ track_ref: 'bili:BV1xx', mode: 'custom', lrc: '[00:01.00]Hi', tlrc: '[00:01.00]嗨', offset_ms: -200 });
+
+  assert.equal(await api.deleteLyrics('bili:BV1xx', false), null);
+  const rematched = await api.deleteLyrics('bili:BV1xx', true);
+  assert.equal(rematched?.meta?.source, 'auto');
+
+  const mappings = await api.listLyricsMappings({ q: 'BV1xx', mode: 'manual', limit: 20, offset: 0 });
+  assert.equal(mappings.total, 1);
+  assert.equal(mappings.mappings[0]?.source_track_ref, 'bili:BV1xx');
+
+  assert.deepEqual(seen.map((entry) => `${entry.method} ${entry.path}${entry.search}`), [
+    'GET /api/v1/lyrics/search?track_ref=bili%3ABV1xx&provider=ncm&limit=15',
+    'PUT /api/v1/lyrics',
+    'PUT /api/v1/lyrics',
+    'PUT /api/v1/lyrics',
+    'PUT /api/v1/lyrics',
+    'DELETE /api/v1/lyrics?track_ref=bili%3ABV1xx',
+    'DELETE /api/v1/lyrics?track_ref=bili%3ABV1xx&rematch=true',
+    'GET /api/v1/lyrics/mappings?q=BV1xx&mode=manual&limit=20&offset=0',
+  ]);
+  assert.deepEqual(seen[2]?.body, { track_ref: 'bili:BV1xx', mode: 'offset', offset_ms: 0 });
+});

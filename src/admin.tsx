@@ -35,13 +35,15 @@ import {
   TabsList,
   TabsTrigger,
 } from '@orahako/ui-primitives';
-import { Copy, ExternalLink, History, KeyRound, LogOut, MoreHorizontal, Plus, RefreshCw, Settings2, Trash2, Users } from 'lucide-react';
+import { Copy, ExternalLink, History, KeyRound, LogOut, MoreHorizontal, Music, Plus, RefreshCw, Search, Settings2, Trash2, Users } from 'lucide-react';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { toast } from 'sonner';
 import { toDataURL } from 'qrcode';
+import { LyricsMatchModal, lyricsSourceLabel, type LyricsEditTarget } from './components/lyrics-match-modal';
 import { sanitizeFormDraft } from './form-drafts';
 import type { YuzuControllerActions, YuzuControllerState } from './controller';
 import type { YuzuDictionary } from './i18n';
+import { formatLyricsOffsetMs } from './player/lyrics';
 import type {
   CacheOverview,
   CreateRoomInput,
@@ -51,6 +53,7 @@ import type {
   IntegrationScopeBindingInfo,
   IntegrationSubjectLinkInfo,
   LocalMediaInfo,
+  LyricsMappingSummary,
   OidcConfig,
   OidcDeviceAuthorization,
   PlayerInfo,
@@ -972,11 +975,12 @@ function formatBytes(value: number): string {
   return `${size.toFixed(index === 0 ? 0 : 1)} ${units[index]}`;
 }
 
-function MediaPanel({ t, ctrl }: { t: AdminT; ctrl: YuzuControllerActions }) {
+function MediaPanel({ t, ctrl, serverUrl }: { t: AdminT; ctrl: YuzuControllerActions; serverUrl: string }) {
   const [items, setItems] = useState<LocalMediaInfo[]>([]);
   const [cache, setCache] = useState<CacheOverview | null>(null);
   const [loading, setLoading] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [lyricsTarget, setLyricsTarget] = useState<LyricsEditTarget | null>(null);
   const [title, setTitle, clearTitle] = useAdminDraft('media:title', '');
   const [artist, setArtist, clearArtist] = useAdminDraft('media:artist', '');
   const [days, setDays] = useAdminDraft('media:days', '7');
@@ -1112,11 +1116,268 @@ function MediaPanel({ t, ctrl }: { t: AdminT; ctrl: YuzuControllerActions }) {
                   {item.artist || '—'} · {formatBytes(item.size_bytes)}
                 </p>
               </div>
-              <ConfirmActionButton t={t} label={item.title} action={() => remove(item.track_ref)}><Trash2 className="h-4 w-4" /></ConfirmActionButton>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setLyricsTarget({
+                    trackRef: item.track_ref,
+                    title: item.title,
+                    artist: item.artist,
+                    durationMs: item.duration_ms,
+                  })}
+                >
+                  <Music className="mr-1.5 h-3.5 w-3.5" />
+                  {t('adminLyricsAction')}
+                </Button>
+                <ConfirmActionButton t={t} label={item.title} action={() => remove(item.track_ref)}><Trash2 className="h-4 w-4" /></ConfirmActionButton>
+              </div>
             </CardContent>
           </Card>
         ))
       )}
+
+      <LyricsMatchModal
+        open={lyricsTarget !== null}
+        onClose={() => setLyricsTarget(null)}
+        target={lyricsTarget}
+        t={t}
+        serverUrl={serverUrl}
+        ctrl={ctrl}
+      />
+    </div>
+  );
+}
+
+const LYRICS_MAPPINGS_PAGE_SIZE = 20;
+
+function LyricsMappingsPanel({ t, ctrl, serverUrl }: { t: AdminT; ctrl: YuzuControllerActions; serverUrl: string }) {
+  const [queryInput, setQueryInput] = useState('');
+  const [activeQuery, setActiveQuery] = useState('');
+  const [mode, setMode] = useState('all');
+  const [offset, setOffset] = useState(0);
+  const [mappings, setMappings] = useState<LyricsMappingSummary[]>([]);
+  const [total, setTotal] = useState(0);
+  const [loading, setLoading] = useState(false);
+  const [rematchingRef, setRematchingRef] = useState('');
+  const [editTarget, setEditTarget] = useState<LyricsEditTarget | null>(null);
+
+  const refresh = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await ctrl.listLyricsMappings({
+        q: activeQuery || undefined,
+        mode: mode === 'all' ? undefined : mode,
+        limit: LYRICS_MAPPINGS_PAGE_SIZE,
+        offset,
+      });
+      setMappings(res.mappings);
+      setTotal(res.total);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error));
+    } finally {
+      setLoading(false);
+    }
+  }, [ctrl, activeQuery, mode, offset]);
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  const rematch = async (trackRef: string) => {
+    if (rematchingRef) return;
+    setRematchingRef(trackRef);
+    try {
+      const res = await ctrl.resetLyrics(trackRef, true);
+      if (res && res.type !== 'none' && res.lrc) {
+        toast.success(t('lyricsRematchSuccess'));
+      } else {
+        toast.info(t('lyricsRematchMiss'));
+      }
+      await refresh();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error));
+    } finally {
+      setRematchingRef('');
+    }
+  };
+
+  const removeMapping = async (trackRef: string) => {
+    await ctrl.resetLyrics(trackRef, false);
+    toast.success(t('lyricsCleared'));
+    if (mappings.length === 1 && offset > 0) {
+      setOffset((prev) => Math.max(0, prev - LYRICS_MAPPINGS_PAGE_SIZE));
+    } else {
+      await refresh();
+    }
+  };
+
+  const modeChips = [
+    { value: 'all', label: t('adminLyricsAllModes') },
+    { value: 'auto', label: t('lyricsSourceAuto') },
+    { value: 'manual', label: t('lyricsSourceManual') },
+    { value: 'custom', label: t('lyricsSourceCustom') },
+    { value: 'none', label: t('lyricsSourceNone') },
+    { value: 'miss', label: t('lyricsSourceMiss') },
+  ];
+
+  const pageCount = Math.max(1, Math.ceil(total / LYRICS_MAPPINGS_PAGE_SIZE));
+  const currentPage = Math.floor(offset / LYRICS_MAPPINGS_PAGE_SIZE) + 1;
+
+  return (
+    <div className="flex flex-col gap-3">
+      <form
+        className="flex items-center gap-2"
+        onSubmit={(event) => {
+          event.preventDefault();
+          setOffset(0);
+          setActiveQuery(queryInput.trim());
+        }}
+      >
+        <Input
+          value={queryInput}
+          onChange={(event) => setQueryInput(event.target.value)}
+          placeholder={t('adminLyricsSearchPlaceholder')}
+          className="min-w-0 flex-1"
+        />
+        <Button type="submit" variant="outline" size="sm" disabled={loading}>
+          <Search className="h-4 w-4" />
+        </Button>
+        <Button type="button" variant="outline" size="sm" disabled={loading} aria-label={t('adminRefresh')} onClick={() => void refresh()}>
+          {loading ? <Spinner className="h-4 w-4" /> : <RefreshCw className="h-4 w-4" />}
+        </Button>
+      </form>
+
+      <FilterChips
+        value={mode}
+        items={modeChips}
+        onChange={(nextMode) => {
+          setOffset(0);
+          setMode(nextMode);
+        }}
+      />
+
+      <div className="flex items-center justify-between gap-2 text-[13px] font-medium text-muted-foreground">
+        <span>{t('adminLyricsTotal', { count: String(total) })}</span>
+        {total > LYRICS_MAPPINGS_PAGE_SIZE && (
+          <span className="tabular-nums">
+            {t('adminLyricsPage', { page: String(currentPage), total: String(pageCount) })}
+          </span>
+        )}
+      </div>
+
+      {loading && mappings.length === 0 ? (
+        <div className="flex justify-center py-8">
+          <Spinner className="h-5 w-5" />
+        </div>
+      ) : mappings.length === 0 ? (
+        <p className="py-6 text-center text-sm text-muted-foreground">{t('adminLyricsEmpty')}</p>
+      ) : (
+        <div className="flex flex-col gap-2">
+          {mappings.map((item) => (
+            <Card key={item.source_track_ref} className="border-border bg-card">
+              <CardContent className="flex min-w-0 flex-col gap-2 p-3">
+                <div className="flex min-w-0 flex-wrap items-start justify-between gap-2">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                      <p className="truncate text-[14px] font-medium text-foreground">
+                        {item.source_title || item.source_track_ref}
+                      </p>
+                      <Badge variant={item.mode === 'miss' || item.mode === 'none' ? 'outline' : 'secondary'} className="shrink-0 text-[10px]">
+                        {lyricsSourceLabel(t, item.mode)}
+                      </Badge>
+                      {item.has_tlrc && (
+                        <Badge variant="outline" className="shrink-0 text-[10px]">TLRC</Badge>
+                      )}
+                      {item.offset_ms !== 0 && (
+                        <Badge variant="outline" className="shrink-0 font-mono text-[10px] tabular-nums">
+                          {formatLyricsOffsetMs(item.offset_ms)}
+                        </Badge>
+                      )}
+                    </div>
+                    <p className="mt-0.5 truncate text-xs text-muted-foreground">
+                      {item.source_artist ? `${item.source_artist} · ` : ''}{item.source_track_ref}
+                    </p>
+                    {item.matched_track_ref && (
+                      <p className="mt-0.5 truncate text-xs text-muted-foreground">
+                        → {item.matched_provider ? `[${item.matched_provider.toUpperCase()}] ` : ''}
+                        {item.matched_title || item.matched_track_ref}
+                        {item.matched_artist ? ` · ${item.matched_artist}` : ''}
+                      </p>
+                    )}
+                    <p className="mt-0.5 text-[11px] text-muted-foreground/80">
+                      {formatTime(item.updated_at)}
+                      {item.mode === 'miss' && item.expires_at ? ` · ${t('adminLyricsExpires', { time: formatTime(item.expires_at) })}` : ''}
+                    </p>
+                  </div>
+                  <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setEditTarget({
+                        trackRef: item.source_track_ref,
+                        title: item.source_title || item.source_track_ref,
+                        artist: item.source_artist || '',
+                      })}
+                    >
+                      {t('adminEdit')}
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={Boolean(rematchingRef)}
+                      onClick={() => void rematch(item.source_track_ref)}
+                    >
+                      {rematchingRef === item.source_track_ref ? <Spinner className="h-3.5 w-3.5" /> : <RefreshCw className="h-3.5 w-3.5" />}
+                    </Button>
+                    <ConfirmActionButton
+                      t={t}
+                      label={item.source_title || item.source_track_ref}
+                      action={() => removeMapping(item.source_track_ref)}
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </ConfirmActionButton>
+                  </div>
+                </div>
+              </CardContent>
+            </Card>
+          ))}
+        </div>
+      )}
+
+      {total > LYRICS_MAPPINGS_PAGE_SIZE && (
+        <div className="flex items-center justify-between gap-2 pt-1">
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={loading || offset <= 0}
+            onClick={() => setOffset((prev) => Math.max(0, prev - LYRICS_MAPPINGS_PAGE_SIZE))}
+          >
+            {t('adminLyricsPrev')}
+          </Button>
+          <span className="text-xs tabular-nums text-muted-foreground">
+            {t('adminLyricsPage', { page: String(currentPage), total: String(pageCount) })}
+          </span>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={loading || offset + LYRICS_MAPPINGS_PAGE_SIZE >= total}
+            onClick={() => setOffset((prev) => prev + LYRICS_MAPPINGS_PAGE_SIZE)}
+          >
+            {t('adminLyricsNext')}
+          </Button>
+        </div>
+      )}
+
+      <LyricsMatchModal
+        open={editTarget !== null}
+        onClose={() => setEditTarget(null)}
+        target={editTarget}
+        t={t}
+        serverUrl={serverUrl}
+        ctrl={ctrl}
+        onUpdated={() => void refresh()}
+      />
     </div>
   );
 }
@@ -1706,6 +1967,7 @@ function AdminPage({ t, ctrl, state }: { t: AdminT; ctrl: YuzuControllerActions;
     ...(canManageMedia ? [
       { value: 'playlists', label: t('adminTabPlaylists') },
       { value: 'media', label: t('adminTabMedia') },
+      { value: 'lyrics', label: t('adminTabLyrics') },
     ] : []),
     ...(canManageRooms ? [
       { value: 'players', label: t('adminTabPlayers') },
@@ -2023,7 +2285,8 @@ function AdminPage({ t, ctrl, state }: { t: AdminT; ctrl: YuzuControllerActions;
               items={adminTabs}
             />
             <SwipeableTabsPanels values={adminTabs.map((tab) => tab.value)} value={activeAdminTab} onValueChange={setAdminTab} className="min-w-0">
-              {canManageMedia && <TabsContent value="media"><MediaPanel t={t} ctrl={ctrl} /></TabsContent>}
+              {canManageMedia && <TabsContent value="media"><MediaPanel t={t} ctrl={ctrl} serverUrl={state.serverUrl} /></TabsContent>}
+              {canManageMedia && <TabsContent value="lyrics"><LyricsMappingsPanel t={t} ctrl={ctrl} serverUrl={state.serverUrl} /></TabsContent>}
               {canManageMedia && <TabsContent value="playlists"><PlaylistsPanel t={t} ctrl={ctrl} /></TabsContent>}
               {canManageRooms && <TabsContent value="players"><PlayersPanel t={t} ctrl={ctrl} rooms={rooms} /></TabsContent>}
               {canManageRooms && <TabsContent value="integrations"><IntegrationsPanel t={t} ctrl={ctrl} /></TabsContent>}

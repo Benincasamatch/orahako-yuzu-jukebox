@@ -1,21 +1,26 @@
-import { Button, Dialog, DialogContent, DialogDescription, DialogTitle, useIsMobile } from '@orahako/ui-primitives';
+import { Badge, Button, Dialog, DialogContent, DialogDescription, DialogTitle, Spinner, useIsMobile } from '@orahako/ui-primitives';
 import {
   ChevronDown,
+  Clock,
   Disc3,
   Heart,
   ListMusic,
   Pause,
   Play,
+  RefreshCw,
+  Search,
   SkipForward,
+  SlidersHorizontal,
   Volume2,
   VolumeX,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { CoverImage } from '../components/cover-image';
+import { LyricsMatchModal, lyricsSourceLabel } from '../components/lyrics-match-modal';
 import { formatDurationMs } from '../config';
 import { LyricsPanel } from '../pages/lyrics-panel';
-import { activeLineIndex } from '../player/lyrics';
+import { activeLineIndex, clampLyricsOffsetMs, formatLyricsOffsetMs } from '../player/lyrics';
 import { Slider } from '../slider';
 import type { ViewProps } from '../views/props';
 import { tokenizeArtists } from './artist';
@@ -52,6 +57,10 @@ export function Fullscreen({
 }: FullscreenProps) {
   const isMobile = useIsMobile();
   const [showLyrics, setShowLyrics] = useState(false);
+  const [matchOpen, setMatchOpen] = useState(false);
+  const [offsetBarOpen, setOffsetBarOpen] = useState(false);
+  const [offsetBusy, setOffsetBusy] = useState(false);
+  const [rematchBusy, setRematchBusy] = useState(false);
   const mobileShowLyrics = isMobile && showLyrics;
   const lyricsTapRef = useRef<{ x: number; y: number; time: number; pointerId: number } | null>(null);
   const track = state.playback?.current ?? null;
@@ -66,6 +75,187 @@ export function Fullscreen({
   const queueCount = state.queue.length;
   const trackProvider = track?.track_ref.includes(':') ? track.track_ref.split(':')[0] : undefined;
   const artistTokens = track ? tokenizeArtists(track.artist, track.contributors) : [];
+  const lyricsMeta = state.lyricsMeta;
+  const canEditLyrics = Boolean(track && lyricsMeta?.editable && state.identity?.roles.includes('requester'));
+  const hasAdjustableLyrics = Boolean(
+    canEditLyrics &&
+    state.lyrics.length > 0 &&
+    lyricsMeta &&
+    (lyricsMeta.source === 'auto' || lyricsMeta.source === 'manual' || lyricsMeta.source === 'custom'),
+  );
+  const lyricsEmptyText = lyricsMeta?.source === 'none'
+    ? t('lyricsNone')
+    : lyricsMeta?.source === 'unmatched'
+      ? t('lyricsUnmatched')
+      : t('lyricsEmpty');
+
+  useEffect(() => {
+    if (!open || !track) {
+      setMatchOpen(false);
+      setOffsetBarOpen(false);
+    }
+  }, [open, track?.track_ref]);
+
+  const nudgeOffset = async (nextMs: number) => {
+    if (!track || offsetBusy) return;
+    const clamped = clampLyricsOffsetMs(nextMs);
+    setOffsetBusy(true);
+    try {
+      await ctrl.setLyricsOffset(track.track_ref, clamped);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error));
+    } finally {
+      setOffsetBusy(false);
+    }
+  };
+
+  const quickRematch = async () => {
+    if (!track || rematchBusy) return;
+    setRematchBusy(true);
+    try {
+      const res = await ctrl.resetLyrics(track.track_ref, true);
+      if (res && res.type !== 'none' && res.lrc) {
+        toast.success(t('lyricsRematchSuccess'));
+      } else {
+        toast.info(t('lyricsRematchMiss'));
+      }
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error));
+    } finally {
+      setRematchBusy(false);
+    }
+  };
+
+  const showLyricsStatusBar = Boolean(
+    track &&
+    lyricsMeta &&
+    lyricsMeta.source !== 'native' &&
+    (state.lyrics.length > 0 || canEditLyrics),
+  );
+
+  const lyricsEmptyAction = canEditLyrics ? (
+    <div data-lyrics-interactive="" className="flex flex-wrap items-center justify-center gap-2">
+      <Button type="button" size="sm" variant="secondary" onClick={() => setMatchOpen(true)}>
+        <Search className="mr-1.5 h-3.5 w-3.5" />
+        {t('lyricsMatchAction')}
+      </Button>
+      <Button type="button" size="sm" variant="outline" disabled={rematchBusy} onClick={() => void quickRematch()}>
+        {rematchBusy ? <Spinner className="mr-1.5 h-3.5 w-3.5" /> : <RefreshCw className="mr-1.5 h-3.5 w-3.5" />}
+        {t('lyricsRematch')}
+      </Button>
+    </div>
+  ) : null;
+
+  const lyricsFooter = showLyricsStatusBar && lyricsMeta ? (
+    <div data-lyrics-interactive="" className="mt-2 flex shrink-0 flex-col gap-2 px-1">
+      {offsetBarOpen && hasAdjustableLyrics && (
+        <div className="flex flex-wrap items-center justify-center gap-1 rounded-xl border border-border/60 bg-card/85 px-2.5 py-1.5 text-xs shadow-xs backdrop-blur-md">
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className="h-7 px-2 tabular-nums"
+            disabled={offsetBusy}
+            onClick={() => void nudgeOffset((lyricsMeta.offset_ms ?? 0) - 500)}
+          >
+            -500ms
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className="h-7 px-2 tabular-nums"
+            disabled={offsetBusy}
+            onClick={() => void nudgeOffset((lyricsMeta.offset_ms ?? 0) - 100)}
+          >
+            -100ms
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            className="h-7 min-w-14 px-2 font-mono text-[11px] tabular-nums"
+            disabled={offsetBusy || (lyricsMeta.offset_ms ?? 0) === 0}
+            title={t('lyricsOffsetReset')}
+            onClick={() => void nudgeOffset(0)}
+          >
+            {offsetBusy ? <Spinner className="h-3 w-3" /> : formatLyricsOffsetMs(lyricsMeta.offset_ms ?? 0)}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className="h-7 px-2 tabular-nums"
+            disabled={offsetBusy}
+            onClick={() => void nudgeOffset((lyricsMeta.offset_ms ?? 0) + 100)}
+          >
+            +100ms
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className="h-7 px-2 tabular-nums"
+            disabled={offsetBusy}
+            onClick={() => void nudgeOffset((lyricsMeta.offset_ms ?? 0) + 500)}
+          >
+            +500ms
+          </Button>
+        </div>
+      )}
+
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-full border border-border/50 bg-card/70 px-3 py-1.5 text-xs backdrop-blur-md">
+        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+          <Badge variant="secondary" className="shrink-0 px-1.5 py-0 text-[10px]">
+            {lyricsSourceLabel(t, lyricsMeta.source)}
+          </Badge>
+          {lyricsMeta.matched_provider && (
+            <span className="shrink-0 text-[10px] font-medium uppercase text-muted-foreground">
+              {lyricsMeta.matched_provider}
+            </span>
+          )}
+          {lyricsMeta.matched_title && (
+            <span className="min-w-0 truncate text-muted-foreground">
+              {lyricsMeta.matched_title}
+            </span>
+          )}
+          {(lyricsMeta.offset_ms ?? 0) !== 0 && (
+            <span className="inline-flex shrink-0 items-center gap-0.5 font-mono text-[10px] tabular-nums text-primary">
+              <Clock className="h-2.5 w-2.5" />
+              {formatLyricsOffsetMs(lyricsMeta.offset_ms)}
+            </span>
+          )}
+        </div>
+        {canEditLyrics && (
+          <div className="flex shrink-0 items-center gap-1">
+            {hasAdjustableLyrics && (
+              <Button
+                type="button"
+                size="sm"
+                variant={offsetBarOpen ? 'secondary' : 'ghost'}
+                className="h-6 rounded-full px-2 text-[11px]"
+                aria-expanded={offsetBarOpen}
+                onClick={() => setOffsetBarOpen((prev) => !prev)}
+              >
+                <SlidersHorizontal className="mr-1 h-3 w-3" />
+                {t('lyricsOffsetAction')}
+              </Button>
+            )}
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className="h-6 rounded-full px-2 text-[11px]"
+              onClick={() => setMatchOpen(true)}
+            >
+              <Search className="mr-1 h-3 w-3" />
+              {state.lyrics.length > 0 ? t('lyricsManageAction') : t('lyricsMatchAction')}
+            </Button>
+          </div>
+        )}
+      </div>
+    </div>
+  ) : null;
 
   const perform = (operation: Promise<void>) => {
     void operation.catch((error) => toast.error(error instanceof Error ? error.message : String(error)));
@@ -73,7 +263,10 @@ export function Fullscreen({
 
   const handleLyricsPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     if (!event.isPrimary) return;
-    if (event.target instanceof Element && event.target.closest('button, a, input')) {
+    if (
+      event.target instanceof Element &&
+      event.target.closest('button, a, input, textarea, select, [data-lyrics-interactive]')
+    ) {
       lyricsTapRef.current = null;
       return;
     }
@@ -201,6 +394,10 @@ export function Fullscreen({
                         <p className="mt-0.5 truncate text-xs text-muted-foreground">{activeLine.translation}</p>
                       )}
                     </>
+                  ) : state.lyricsLoading ? (
+                    <p className="truncate text-xs text-muted-foreground/70">{t('lyricsMatching')}</p>
+                  ) : canEditLyrics && lyricsMeta?.source === 'unmatched' ? (
+                    <p className="truncate text-xs text-primary/85">{t('lyricsUnmatchedPreviewHint')}</p>
                   ) : (
                     <p className="truncate text-xs text-muted-foreground/70">{t('tabLyrics')}</p>
                   )}
@@ -223,8 +420,12 @@ export function Fullscreen({
                 <LyricsPanel
                   lines={state.lyrics}
                   activeIndex={activeIdx}
-                  emptyText={t('lyricsEmpty')}
+                  loading={state.lyricsLoading}
+                  loadingText={t('lyricsMatching')}
+                  emptyText={lyricsEmptyText}
                   followText={t('followLyrics')}
+                  emptyAction={lyricsEmptyAction}
+                  footer={lyricsFooter}
                 />
               </div>
             </div>
@@ -350,12 +551,32 @@ export function Fullscreen({
             <LyricsPanel
               lines={state.lyrics}
               activeIndex={activeIdx}
-              emptyText={t('lyricsEmpty')}
+              loading={state.lyricsLoading}
+              loadingText={t('lyricsMatching')}
+              emptyText={lyricsEmptyText}
               followText={t('followLyrics')}
+              emptyAction={lyricsEmptyAction}
+              footer={lyricsFooter}
               large
             />
           </div>
         </div>
+
+        <LyricsMatchModal
+          open={matchOpen}
+          onClose={() => setMatchOpen(false)}
+          target={track ? {
+            trackRef: track.track_ref,
+            title: track.title,
+            artist: track.artist,
+            durationMs: track.duration_ms,
+          } : null}
+          t={t}
+          serverUrl={state.serverUrl}
+          ctrl={ctrl}
+          initialMeta={state.lyricsMeta}
+          initialRaw={state.lyricsRaw}
+        />
       </DialogContent>
     </Dialog>
   );

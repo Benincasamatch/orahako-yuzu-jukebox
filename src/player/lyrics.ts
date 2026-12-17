@@ -4,8 +4,37 @@ export interface LyricLine {
   translation?: string;
 }
 
+export const LYRICS_OFFSET_MS = { min: -600_000, max: 600_000 } as const;
+export const MAX_CUSTOM_LRC_BYTES = 256 * 1024;
+
 const TIMESTAMP_PATTERN = /\[(\d+):(\d{2})(?:[.:](\d{1,3}))?\]/g;
+const SINGLE_TIMESTAMP_PATTERN = /\[(\d+):(\d{2})(?:[.:](\d{1,3}))?\]/;
 const OFFSET_PATTERN = /^\s*\[offset\s*:\s*([+-]?\d+)\s*\]\s*$/im;
+
+export function clampLyricsOffsetMs(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.min(LYRICS_OFFSET_MS.max, Math.max(LYRICS_OFFSET_MS.min, Math.round(value)));
+}
+
+export function hasValidLrcTimestamp(lrc: string): boolean {
+  return SINGLE_TIMESTAMP_PATTERN.test(lrc);
+}
+
+export function utf8ByteLength(text: string): number {
+  return new TextEncoder().encode(text).length;
+}
+
+export function formatLyricsOffsetMs(offsetMs: number): string {
+  if (!Number.isFinite(offsetMs) || offsetMs === 0) return '0ms';
+  const rounded = Math.round(offsetMs);
+  const sign = rounded > 0 ? '+' : '-';
+  const abs = Math.abs(rounded);
+  if (abs >= 1_000 && abs % 100 === 0) {
+    const seconds = abs / 1_000;
+    return `${sign}${Number.isInteger(seconds) ? seconds.toFixed(0) : seconds.toFixed(1)}s`;
+  }
+  return `${sign}${abs}ms`;
+}
 
 interface ParsedTrackLine {
   timeMs: number;

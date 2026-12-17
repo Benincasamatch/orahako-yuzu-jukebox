@@ -132,10 +132,15 @@ function fixture(context: TestContext, store = yuzuStore.create(), mediaPlayback
       });
     }
   });
-  let lyricsPayload: { lrc?: string; tlrc?: string } = {};
+  let lyricsPayload: { type?: string; lrc?: string; tlrc?: string; meta?: Record<string, unknown> } = {};
+  let customHttpHandler: ((request: HttpRequest) => Promise<{ status: number; data: unknown }> | null) | undefined;
   const http = { send: async (request: HttpRequest) => {
     if (request.method === 'DELETE' && request.url.endsWith('/api/v1/auth/session')) {
       revocations.push({ url: request.url, token: request.headers?.['authorization'] ?? '', transport: request.transport ?? '' });
+    }
+    const custom = customHttpHandler ? await customHttpHandler(request) : null;
+    if (custom) {
+      return { status: custom.status, headers: {}, url: request.url, text: async () => JSON.stringify(custom.data), arrayBuffer: async () => new ArrayBuffer(0) };
     }
     const data = httpStatus === 401 ? { code: 'unauthorized', message: 'expired' }
       : request.url.includes('/capabilities') ? roomCapabilities
@@ -150,7 +155,8 @@ function fixture(context: TestContext, store = yuzuStore.create(), mediaPlayback
     intercept(handler: NonNullable<typeof receive>) { receive = handler; },
     setCapabilities(controller: boolean) { roomCapabilities = { controller }; },
     setHttpStatus(status: number) { httpStatus = status; },
-    setLyricsPayload(next: { lrc?: string; tlrc?: string }) { lyricsPayload = next; },
+    setLyricsPayload(next: { type?: string; lrc?: string; tlrc?: string; meta?: Record<string, unknown> }) { lyricsPayload = next; },
+    setHttpHandler(handler: typeof customHttpHandler) { customHttpHandler = handler; },
   };
 }
 
@@ -663,5 +669,139 @@ describe('controller lifecycle', () => {
     assert.equal(calls.some((c) => c.method === 'dispose'), true);
     assert.equal(actionListeners.size, 0);
     assert.equal(interruptedListeners.size, 0);
+  });
+
+  it('tracks lyrics metadata, refreshes on WS lyrics.changed, and applies local mutations immediately', async (context) => {
+    const test = fixture(context);
+    let lyricsGetCalls = 0;
+    let nextGetResponse: Record<string, unknown> = {
+      type: 'lrc',
+      lrc: '[00:01.00]Auto line',
+      meta: {
+        source: 'auto',
+        editable: true,
+        offset_ms: 0,
+        matched_track_ref: 'ncm:100',
+        matched_provider: 'ncm',
+        matched_title: 'Auto Song',
+        suggested_query: 'Auto Song',
+        updated_at: 1000,
+      },
+    };
+    const pendingSecondGet = deferred<{ status: number; data: unknown }>();
+    let holdNextGet = false;
+
+    test.setHttpHandler((request) => {
+      const parsed = new URL(request.url);
+      if (parsed.pathname === '/api/v1/lyrics' && request.method === 'GET') {
+        lyricsGetCalls += 1;
+        if (holdNextGet) {
+          holdNextGet = false;
+          return pendingSecondGet.promise;
+        }
+        return Promise.resolve({ status: 200, data: nextGetResponse });
+      }
+      if (parsed.pathname === '/api/v1/lyrics' && request.method === 'PUT') {
+        const body = JSON.parse(String(request.body)) as { mode: string; offset_ms?: number; matched_track_ref?: string };
+        if (body.mode === 'offset') {
+          return Promise.resolve({
+            status: 200,
+            data: {
+              type: 'lrc',
+              lrc: '[00:01.50]Shifted line',
+              meta: { source: 'manual', editable: true, offset_ms: body.offset_ms ?? 0, matched_track_ref: 'ncm:200', updated_at: 2000 },
+            },
+          });
+        }
+        if (body.mode === 'none') {
+          return Promise.resolve({
+            status: 200,
+            data: { type: 'none', lrc: '', meta: { source: 'none', editable: true, offset_ms: 0, updated_at: 3000 } },
+          });
+        }
+        return Promise.resolve({
+          status: 200,
+          data: {
+            type: 'lrc',
+            lrc: '[00:02.00]Manual line',
+            meta: { source: 'manual', editable: true, offset_ms: 0, matched_track_ref: body.matched_track_ref, updated_at: 1500 },
+          },
+        });
+      }
+      if (parsed.pathname === '/api/v1/lyrics' && request.method === 'DELETE') {
+        return Promise.resolve({
+          status: 200,
+          data: { type: 'none', lrc: '', meta: { source: 'unmatched', editable: true, offset_ms: 0, updated_at: 4000 } },
+        });
+      }
+      return null;
+    });
+
+    await test.controller.connectAndJoin({ roomId: 'room' });
+    await turn();
+
+    // Initial auto-matched lyrics populated with meta and raw text.
+    const initial = test.controller.state.getSnapshot();
+    assert.equal(initial.lyricsTrackRef, 'p:room');
+    assert.equal(initial.lyricsLoading, false);
+    assert.equal(initial.lyricsMeta?.source, 'auto');
+    assert.equal(initial.lyricsMeta?.editable, true);
+    assert.equal(initial.lyrics[0]?.text, 'Auto line');
+    assert.equal(initial.lyricsRaw?.lrc, '[00:01.00]Auto line');
+    assert.equal(lyricsGetCalls, 1);
+
+    // Non-matching track_ref or stale updated_at lyrics.changed does not refetch.
+    test.broadcast('lyrics.changed', { track_ref: 'p:other', updated_at: 5000 });
+    test.broadcast('lyrics.changed', { track_ref: 'p:room', updated_at: 1000 });
+    await turn();
+    assert.equal(lyricsGetCalls, 1);
+
+    // Newer lyrics.changed refetches without clearing current lyrics while in flight.
+    holdNextGet = true;
+    test.broadcast('lyrics.changed', { track_ref: 'p:room', updated_at: 1200 });
+    assert.equal(lyricsGetCalls, 2);
+    assert.equal(test.controller.state.getSnapshot().lyrics[0]?.text, 'Auto line');
+
+    // A local bindLyrics completes while the earlier GET is still in flight; the stale GET must be ignored.
+    await test.controller.bindLyrics('p:room', 'ncm:200', 0);
+    assert.equal(test.controller.state.getSnapshot().lyrics[0]?.text, 'Manual line');
+    assert.equal(test.controller.state.getSnapshot().lyricsMeta?.source, 'manual');
+
+    pendingSecondGet.resolve({
+      status: 200,
+      data: { type: 'lrc', lrc: '[00:00.50]Stale response', meta: { source: 'auto', editable: true, offset_ms: 0, updated_at: 1200 } },
+    });
+    await turn();
+    assert.equal(test.controller.state.getSnapshot().lyrics[0]?.text, 'Manual line');
+
+    // Adjusting offset immediately updates current lines and metadata; matching WS echo is skipped.
+    await test.controller.setLyricsOffset('p:room', 500);
+    assert.equal(test.controller.state.getSnapshot().lyrics[0]?.timeMs, 1500);
+    assert.equal(test.controller.state.getSnapshot().lyricsMeta?.offset_ms, 500);
+    test.broadcast('lyrics.changed', { track_ref: 'p:room', updated_at: 2000 });
+    await turn();
+    assert.equal(lyricsGetCalls, 2);
+
+    // Marking no lyrics clears parsed lines and raw text while preserving meta.source='none'.
+    await test.controller.markNoLyrics('p:room');
+    assert.deepEqual(test.controller.state.getSnapshot().lyrics, []);
+    assert.equal(test.controller.state.getSnapshot().lyricsRaw, null);
+    assert.equal(test.controller.state.getSnapshot().lyricsMeta?.source, 'none');
+
+    // Rematch returning unmatched updates meta to unmatched.
+    await test.controller.resetLyrics('p:room', true);
+    assert.equal(test.controller.state.getSnapshot().lyricsMeta?.source, 'unmatched');
+
+    // Another user updating lyrics triggers silent refetch and replaces lyrics.
+    nextGetResponse = {
+      type: 'lrc',
+      lrc: '[00:03.00]Peer updated',
+      meta: { source: 'custom', editable: true, offset_ms: 0, updated_at: 5000 },
+    };
+    test.broadcast('lyrics.changed', { track_ref: 'p:room', updated_at: 5000 });
+    await turn();
+    assert.equal(lyricsGetCalls, 3);
+    assert.equal(test.controller.state.getSnapshot().lyrics[0]?.text, 'Peer updated');
+    assert.equal(test.controller.state.getSnapshot().lyricsMeta?.source, 'custom');
   });
 });

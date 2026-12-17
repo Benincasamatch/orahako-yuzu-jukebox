@@ -12,6 +12,9 @@ import type {
   IntegrationScopeBindingInfo,
   IntegrationSubjectLinkInfo,
   LocalMediaInfo,
+  LyricsMappingsResponse,
+  LyricsResponse,
+  LyricsSearchResponse,
   PlayerCredentialResult,
   PlayerCommandOp,
   PlayerCommandResult,
@@ -30,6 +33,7 @@ import type {
   StatsEntry,
   HistoryEntry,
   RoomSummary,
+  UpdateLyricsInput,
 } from '../protocol/types';
 import { YuzuError } from '../protocol/types.ts';
 
@@ -541,5 +545,70 @@ export class YuzuLibraryApi {
     const query = new URLSearchParams({ days: String(days), limit: String(limit), offset: '0' });
     const raw = await this.request<{ tracks?: StatsEntry[] | null }>('GET', `/api/v1/stats/hot?${query}`);
     return raw.tracks ?? [];
+  }
+
+  async searchLyrics(params: {
+    q?: string;
+    trackRef?: string;
+    provider?: string;
+    limit?: number;
+  } = {}): Promise<LyricsSearchResponse> {
+    const query = new URLSearchParams();
+    if (params.q?.trim()) query.set('q', params.q.trim());
+    if (params.trackRef?.trim()) query.set('track_ref', params.trackRef.trim());
+    if (params.provider?.trim()) query.set('provider', params.provider.trim());
+    if (params.limit !== undefined) query.set('limit', String(params.limit));
+    const suffix = query.size ? `?${query}` : '';
+    const raw = await this.request<{
+      query?: string;
+      providers?: string[] | null;
+      candidates?: LyricsSearchResponse['candidates'] | null;
+    }>('GET', `/api/v1/lyrics/search${suffix}`);
+    return {
+      query: raw.query ?? '',
+      providers: Array.isArray(raw.providers) ? raw.providers : [],
+      candidates: Array.isArray(raw.candidates) ? raw.candidates : [],
+    };
+  }
+
+  async updateLyrics(input: UpdateLyricsInput): Promise<LyricsResponse> {
+    return this.request<LyricsResponse>('PUT', '/api/v1/lyrics', input);
+  }
+
+  async deleteLyrics(trackRef: string, rematch = false): Promise<LyricsResponse | null> {
+    const query = new URLSearchParams({ track_ref: trackRef });
+    if (rematch) query.set('rematch', 'true');
+    const path = `/api/v1/lyrics?${query}`;
+    if (rematch) {
+      return this.request<LyricsResponse>('DELETE', path);
+    }
+    await this.request<{ ok?: boolean; track_ref?: string }>('DELETE', path);
+    return null;
+  }
+
+  async listLyricsMappings(params: {
+    q?: string;
+    mode?: string;
+    limit?: number;
+    offset?: number;
+  } = {}): Promise<LyricsMappingsResponse> {
+    const query = new URLSearchParams();
+    if (params.q?.trim()) query.set('q', params.q.trim());
+    if (params.mode?.trim()) query.set('mode', params.mode.trim());
+    if (params.limit !== undefined) query.set('limit', String(params.limit));
+    if (params.offset !== undefined) query.set('offset', String(params.offset));
+    const suffix = query.size ? `?${query}` : '';
+    const raw = await this.request<{
+      mappings?: LyricsMappingsResponse['mappings'] | null;
+      total?: number;
+      limit?: number;
+      offset?: number;
+    }>('GET', `/api/v1/lyrics/mappings${suffix}`);
+    return {
+      mappings: Array.isArray(raw.mappings) ? raw.mappings : [],
+      total: typeof raw.total === 'number' ? raw.total : 0,
+      limit: typeof raw.limit === 'number' ? raw.limit : (params.limit ?? 50),
+      offset: typeof raw.offset === 'number' ? raw.offset : (params.offset ?? 0),
+    };
   }
 }

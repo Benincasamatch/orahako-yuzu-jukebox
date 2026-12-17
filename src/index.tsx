@@ -217,6 +217,14 @@ export default definePlugin({
       clearError: () => controller.clearError(),
       getDisplayPositionMs: () => controller.getDisplayPositionMs(),
       getActiveLyricIndex: () => controller.getActiveLyricIndex(),
+      getTrackLyrics: (trackRef) => controller.getTrackLyrics(trackRef),
+      searchLyrics: (params) => controller.searchLyrics(params),
+      bindLyrics: (trackRef, matchedTrackRef, offsetMs) => withFeedback(() => controller.bindLyrics(trackRef, matchedTrackRef, offsetMs)),
+      setCustomLyrics: (trackRef, lrc, tlrc, offsetMs) => withFeedback(() => controller.setCustomLyrics(trackRef, lrc, tlrc, offsetMs)),
+      markNoLyrics: (trackRef) => withFeedback(() => controller.markNoLyrics(trackRef)),
+      setLyricsOffset: (trackRef, offsetMs) => withFeedback(() => controller.setLyricsOffset(trackRef, offsetMs)),
+      resetLyrics: (trackRef, rematch) => withFeedback(() => controller.resetLyrics(trackRef, rematch)),
+      listLyricsMappings: (params) => controller.listLyricsMappings(params),
     };
 
     const stateObservable = controller.getStateObservable();

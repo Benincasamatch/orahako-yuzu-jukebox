@@ -207,9 +207,75 @@ export interface RadioCatalogItem {
   finite?: boolean;
 }
 
+export type LyricsSource = 'native' | 'auto' | 'manual' | 'custom' | 'none' | 'unmatched';
+
+export type LyricsMappingMode = 'auto' | 'manual' | 'custom' | 'none' | 'miss';
+
+export interface LyricsMeta {
+  source: LyricsSource | (string & {});
+  editable: boolean;
+  offset_ms: number;
+  matched_track_ref?: string;
+  matched_provider?: string;
+  matched_title?: string;
+  matched_artist?: string;
+  matched_duration_ms?: number;
+  suggested_query?: string;
+  updated_by?: string;
+  updated_at?: number;
+}
+
 export interface LyricsResponse {
+  type?: 'lrc' | 'none' | (string & {});
   lrc?: string;
   tlrc?: string;
+  meta?: LyricsMeta;
+}
+
+export interface LyricsCandidate {
+  track_ref: string;
+  provider: string;
+  title: string;
+  artist: string;
+  album?: string;
+  duration_ms: number;
+  cover_url?: string;
+}
+
+export interface LyricsSearchResponse {
+  query: string;
+  providers: string[];
+  candidates: LyricsCandidate[];
+}
+
+export type UpdateLyricsInput =
+  | { track_ref: string; mode: 'manual'; matched_track_ref: string; offset_ms?: number }
+  | { track_ref: string; mode: 'custom'; lrc: string; tlrc?: string; offset_ms?: number }
+  | { track_ref: string; mode: 'none' }
+  | { track_ref: string; mode: 'offset'; offset_ms: number };
+
+export interface LyricsMappingSummary {
+  source_track_ref: string;
+  source_title: string;
+  source_artist: string;
+  mode: LyricsMappingMode | (string & {});
+  matched_track_ref?: string;
+  matched_provider?: string;
+  matched_title?: string;
+  matched_artist?: string;
+  matched_duration_ms?: number;
+  has_tlrc: boolean;
+  offset_ms: number;
+  updated_by?: string;
+  updated_at: number;
+  expires_at?: number;
+}
+
+export interface LyricsMappingsResponse {
+  mappings: LyricsMappingSummary[];
+  total: number;
+  limit: number;
+  offset: number;
 }
 
 export interface Envelope<T = unknown> {
@@ -262,6 +328,11 @@ export interface ListenersChanged {
 
 export interface RadioChanged {
   radio: RadioState | null;
+}
+
+export interface LyricsChanged {
+  track_ref: string;
+  updated_at: number;
 }
 
 export interface RoomJoined {

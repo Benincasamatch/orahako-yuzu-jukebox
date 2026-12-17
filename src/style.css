@@ -284,3 +284,13 @@
     height: min(34vw, 54dvh, 27rem);
   }
 }
+
+[data-slot="dialog-overlay"]:has(+ .yuzu-lyrics-modal),
+[data-slot="drawer-overlay"]:has(+ .yuzu-lyrics-modal) {
+  z-index: 115;
+}
+
+.yuzu-lyrics-modal[data-slot="dialog-content"],
+.yuzu-lyrics-modal[data-slot="drawer-content"] {
+  z-index: 120;
+}
